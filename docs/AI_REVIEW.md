@@ -595,3 +595,19 @@ Validation: 273/273 tests, TypeScript, Expo lint and diff check pass. New tests 
 Fixed the three review findings: subscribe to RHF isDirty with useFormState for first-exit/reload protection; discover a scoped pending return command by task ID before requiring current assignment, so lost Return acknowledgements can still reach immutable replay; display acknowledged supplier quantities and customer condition/location immediately on success, even if no fresh read is available. Recovery lookup is restricted by API, account, warehouse, feature and supplier flag; it grants no new execution capability and the original command still undergoes schema/fingerprint/session checks and BE authorization. Completed success suppresses obsolete read errors.
 
 Validation: 275/275 tests pass, including secure-storage recovery isolation and immutable acknowledged-result regressions; TypeScript passes. No BE/web edit, database action, commit or push. Native acceptance pending.
+
+
+## Mobile dev validation repair — 2026-11-29
+
+Implemented on feat/huytv after fast-forwarding origin/dev d3c379b. Implementer: Codex; verification is self-review. State: READY_FOR_CODEX_REVIEW.
+
+- Navigation reset validates nested complete versus partial navigation state explicitly; partial/stale state returns null for the existing route fallback. Preserve complete RESET payloads, Home/Tasks identity, filters and exit/draft guards. Added partial nested-state regression coverage.
+- TypeScript explicitly loads existing Expo types (including CSS declarations), and limits root inputs to src plus Expo generated declarations. Old node_modules.before-* backup trees no longer enter TypeScript or ESLint scans; no backup deleted or moved.
+- Updated existing test mocks for callable Zustand useAuth, warehouse task schema, JWT helper, cycle-count labels/status UI and receipt quantity helper. Kept production auth, inventory, notifications and receipt logic unchanged.
+- GitNexus index refreshed; navigation impact LOW. Manually checked ScreenExitBoundary caller because graph coverage omitted it. Removed only the tool-generated AGENTS/CLAUDE appendices afterward.
+- Removed unused TextInput value import from supplier-return-line.tsx (TextInputInstance type remains); no return workflow behavior change. File impact LOW.
+- Configured __dirname and disabled React-renderer-only hook call checks strictly for Node test fixtures (scripts/test-*.cjs), without disabling hook rules in application code. Removed an unused fixture variable while retaining the initial render call.
+- Verification: pnpm exec tsc --noEmit passed; all 282 Node tests passed, 0 failed/skipped. Expo lint passed without errors or warnings. Run pnpm with local process setting pnpm_config_verify_deps_before_run=false to prevent an automatic reinstall in this machine's mismatched dependency installation; no manifest/lockfile or .env changes.
+- Original checkout-relative missing FE comparison file was environmental; receiving comparison passes in the normal sibling-repository layout. Logs: ../outputs/mobile-working-fix-full-tests-20261129.log.
+- No DB operations, native/emulator/camera acceptance, commit, push or merge. Device acceptance of Home/Tasks navigation remains pending.
+- Final repeat: 282/282 tests passed sequentially (--test-concurrency=1). Parallel verification processes exited abnormally before tests; no root cause established. C had only about 0.25 GB free during diagnosis. Sequential TypeScript passed with a 1024 MB Node heap cap. Final lint includes src and all scripts using a 768 MB heap cap; no dependencies installed or disk cleanup performed. Evidence: ../outputs/mobile-working-final-sequential-20261129.log.

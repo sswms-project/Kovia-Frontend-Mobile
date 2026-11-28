@@ -764,6 +764,9 @@ test('receipt line collapses and reopens without removing or resetting entered v
   const runtime = hooks();
   const jsx = (type, props) => ({ type, props });
   const { ReceiptLineFields } = load('src/features/receiving/components/receipt-workspace/receipt-line-fields.tsx', {
+    '../../receiving': load('src/features/receiving/receiving.ts', {
+      '@/config/permission-codes': {}, '@/features/warehouse-access/warehouse-access': {}, '@/lib/warehouse-command': {},
+    }),
     react: runtime.react, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
     'react-hook-form': { Controller: 'Controller', useWatch: ({ name }) => name.endsWith('receivedQty') ? 5 : 'unit' },
     'react-native': { View: 'View', Text: 'Text', Pressable: 'Pressable', StyleSheet: { create: value => value } },

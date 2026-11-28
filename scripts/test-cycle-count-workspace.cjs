@@ -21,6 +21,9 @@ const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node && typeof
 const scans = load('src/features/scanner/warehouse-scan.ts');
 const labels = load('src/features/inventory/inventory.labels.ts', { './inventory.types': { STOCK_MOVEMENT_TYPES: {} }, '@/lib/number-format': {} });
 const rules = load('src/features/cycle-count/cycle-count.ts', { '@/features/scanner/warehouse-scan': scans, '@/features/inventory/inventory.labels': labels });
+const countLabels = load('src/features/cycle-count/cycle-count.labels.ts', {
+  '@/lib/date-format': load('src/lib/date-format.ts'), '@/lib/number-format': load('src/lib/number-format.ts'),
+});
 test('count location shows names with codes and falls back to codes without exposing default slots', () => {
   const location = { zoneCode: 'K01', rackCode: 'A07', slotCode: '__SYSTEM_DEFAULT__' };
   assert.equal(rules.formatCountLocation({ ...location, zoneName: 'Kho thường', rackName: 'Bia' }), 'Khu vực Kho thường (K01) / Kệ Bia (A07)');
@@ -34,8 +37,8 @@ function dependencies(run) {
     'react-hook-form': { Controller: 'Controller', useWatch: ({ control }) => control.values },
     'lucide-react-native': {}, '@/constants/theme': { FontFamily: {}, Radius: {} }, '@/hooks/use-theme': { useTheme: () => ({}) },
     '@/hooks/use-screen-exit': { useModalExit: close => close }, '@/features/inventory/inventory.labels': { formatInventoryLocation: item => item.rackCode || item.slotCode },
-    '@/features/scanner/warehouse-scan': scans, '../cycle-count': rules };
-  for (const [name, symbol] of [['@/components/ui/button', 'Button'], ['@/components/ui/selection-field', 'SelectionField'],
+    '@/features/scanner/warehouse-scan': scans, '../cycle-count': rules, '../cycle-count.labels': countLabels };
+  for (const [name, symbol] of [['@/components/ui/button', 'Button'], ['@/components/ui/status-pill', 'StatusPill'], ['@/components/ui/selection-field', 'SelectionField'],
     ['@/components/ui/text-field', 'TextField'], ['@/components/ui/alert-banner', 'AlertBanner'], ['@/components/work-screen-header', 'WorkScreenHeader'],
     ['@/components/work-action-bar', 'WorkActionBar'], ['@/features/scanner/components/scan-code-button', 'ScanCodeButton']]) result[name] = { [symbol]: symbol };
   return result;
