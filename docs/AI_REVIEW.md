@@ -611,3 +611,33 @@ Implemented on feat/huytv after fast-forwarding origin/dev d3c379b. Implementer:
 - Original checkout-relative missing FE comparison file was environmental; receiving comparison passes in the normal sibling-repository layout. Logs: ../outputs/mobile-working-fix-full-tests-20261129.log.
 - No DB operations, native/emulator/camera acceptance, commit, push or merge. Device acceptance of Home/Tasks navigation remains pending.
 - Final repeat: 282/282 tests passed sequentially (--test-concurrency=1). Parallel verification processes exited abnormally before tests; no root cause established. C had only about 0.25 GB free during diagnosis. Sequential TypeScript passed with a 1024 MB Node heap cap. Final lint includes src and all scripts using a 768 MB heap cap; no dependencies installed or disk cleanup performed. Evidence: ../outputs/mobile-working-final-sequential-20261129.log.
+
+
+## 2026-11-29 — Staff receiving F1–F5 (Codex implementer/self-review)
+
+Branch `feat/huytv`, baseline `ffb70e4`. Implemented the plan `outputs/ke-hoach-sua-staff-nhan-hang-mobile-20261129.md`. This is implementation and self-review, not an independent review. Changes are uncommitted.
+
+- F1: exact scaled decimal packaging comparisons for receiving and Receive Full; no import cycle with putaway. Reject nonfinite, negative, invalid precision/factor, unsafe scale and real overage.
+- F2: scan compares SKU, server barcodeValue and legacy SKU-productId only for the current product; receipt rows carry productId and only use matching task metadata. Missing task barcode falls back to SKU/legacy, not a guessed transliteration.
+- F3: OCR exit boundary registers dirty/discard; replacing the file requests confirmation. Background refresh preserves dirty review; successful save resets from the refreshed server review, and failure retains edits.
+- F4: upload/review/draft carry assertCurrentContext through the existing API interceptor; lease checks session, route lifetime/generation, context and import identity. Picker taps are locked. Old success cannot remember a receipt or reuse prior mutation data for routing.
+- F5: remaining quantity is formatted with baseUnitName, without modifying OCR quantities.
+
+Verification: TypeScript PASS; Expo lint PASS; sequential Node regression 289/289 PASS, 0 skipped. New tests cover decimal conversion/overage, current/legacy/wrong-product scan codes, deferred token with changed session, picker replacement/double tap, late response after unmount, valid draft success, dirty refresh/file replacement and base-unit display. `git diff --check` PASS.
+
+GitNexus: index refreshed with `--index-only`. Pre-change symbol impacts LOW; aggregate detect_changes HIGH (50 touched symbols / 8 reported execution flows), concentrated in receiving editor and OCR route. Source/callers reviewed in addition to graph; no backend/FE, stock posting, approval, dependency, config or database changes. No commit/push/deploy.
+
+Pending acceptance: physical Android camera/barcode, native Back/Home, live OCR round-trip and DB stock/approval checks. Component/hook mocks do not replace these checks. No database commands/writes were run. Full plan matrix remains partially pending, not 25/25 accepted.
+
+
+### Follow-up self-review fixes — 2026-11-29
+
+Resolved the three OCR review findings without changing the shared exit boundary or API interceptor:
+
+1. Request leases now follow actual route focus/lifetime and session/context/import identity. A blocked Back/Home attempt no longer invalidates a valid pending command; actual blur/unmount still invalidates it.
+2. The resumed import is pinned per context, so task refresh cannot silently retarget a dirty review. Form identity includes importId and stale save callbacks cannot reset a replacement form.
+3. A successful draft command stores a verified receipt result scoped to context/import. The screen can navigate using it even if the subsequent GET refresh fails. Refresh failure is logged separately and does not turn a committed command into a failed command.
+
+Added regression checks for blocked Back during successful upload, real blur during draft, changed active import, refresh failure after commit, context isolation of the completed receipt and screen navigation using the verified fallback. Native Android/live acceptance remains pending. No DB commands, commit, push or deployment performed.
+
+Final follow-up verification: TypeScript and Expo lint PASS; full sequential regression 293/293 PASS (0 failed/skipped); OCR safety 10/10 PASS after the final callback guard. Aggregate GitNexus risk remains HIGH (53 touched symbols, 8 execution flows); source review confines this task to mobile receiving/OCR. Native/live acceptance remains pending.

@@ -19,7 +19,7 @@ function load(relative, overrides) {
   }).outputText;
   const module = { exports: {} };
   vm.runInThisContext(`(function(require,module,exports){${output}\n})`, { filename })(
-    name => Object.hasOwn(overrides, name) ? overrides[name] : require(name), module, module.exports,
+    name => Object.hasOwn(overrides, name) ? overrides[name] : name === '@/features/scanner/warehouse-scan' ? load('src/features/scanner/warehouse-scan.ts', {}) : require(name), module, module.exports,
   );
   return module.exports;
 }
@@ -776,14 +776,19 @@ test('receipt line collapses and reopens without removing or resetting entered v
     '@/hooks/use-theme': { useTheme: () => ({}) },
   });
   const values = { lines: [{ receivedQty: 5, rejectedQty: 2, lotNumber: 'LOT-01' }] };
+  const productId = '12345678-1234-1234-1234-123456789abc';
   const props = { form: { control: {}, getValues: () => values }, index: 0, correction: false, legacy: false, busy: false,
-    item: { productSKU: 'SP01', productName: 'Sản phẩm', baseUnitId: 'unit', enteredUnitId: 'unit',
+    item: { productId, barcodeValue: 'NORMALIZED-ID', productSKU: 'SP01', productName: 'Sản phẩm', baseUnitId: 'unit', enteredUnitId: 'unit',
       baseUnitName: 'Thùng', enteredUnitName: 'Thùng', remainingQuantity: 2, isLotTracked: true },
     onRemove: () => assert.fail('Collapsing must not remove the line') };
   const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node)
     ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
   const render = () => nodes(runtime.render(() => ReceiptLineFields(props)));
   let tree = render();
+  const scan = tree.find(node => node.type === 'ScanCodeButton');
+  for (const value of [' SP01 ', 'normalized-id', `SP01-${productId.replace(/-/g, '')}`]) assert.equal(scan.props.onScan(value), true);
+  for (const value of ['', 'OTHER', 'KOVIA:LOC:SLOT:123', 'SP01-incorrect-id']) assert.equal(scan.props.onScan(value), false);
+  assert.equal(values.lines[0].receivedQty, 5, 'pending scans must not change actual quantity');
   const remaining = tree.find(node => node.type === 'Text' && Array.isArray(node.props.children) && node.props.children[0] === 'Còn được nhận: ');
   assert.equal(remaining.props.children[1], '2\u00a0Thùng');
   const received = tree.find(node => node.type === 'Controller' && node.props.name === 'lines.0.receivedQty');
