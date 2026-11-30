@@ -641,3 +641,22 @@ Resolved the three OCR review findings without changing the shared exit boundary
 Added regression checks for blocked Back during successful upload, real blur during draft, changed active import, refresh failure after commit, context isolation of the completed receipt and screen navigation using the verified fallback. Native Android/live acceptance remains pending. No DB commands, commit, push or deployment performed.
 
 Final follow-up verification: TypeScript and Expo lint PASS; full sequential regression 293/293 PASS (0 failed/skipped); OCR safety 10/10 PASS after the final callback guard. Aggregate GitNexus risk remains HIGH (53 touched symbols, 8 execution flows); source review confines this task to mobile receiving/OCR. Native/live acceptance remains pending.
+
+
+## 2026-11-30 — PR #63 OCR review corrections (Codex implementer)
+
+User resumed mobile review fixes; baseline 826b115 on feat/huytv. This is implementation/self-review, not independent acceptance. No commit/push/PR metadata update yet.
+
+- R3.1: pre-dispatch generation/focus/session/import guards retained. After POST resolves successfully no stale-screen exception changes it into failure. Same-session/scope results update the existing task/document query cache; mounted local state remains keyed by context/import. Blur does not discard results; unmount records cache recovery without touching old screen state. Changed session/context cannot refill cache or trigger navigation. Navigation requires current focus.
+- R3.2: PUT success and follow-up GET are distinct. GET/invalidation failure returns the submitted form as saved plus a warning, not a failed PUT; verified draft creation remains blocked until successful explicit reload. Cached ReadyForDraft cannot authorize draft during read error/refetch. Form identity and dirty protection remain.
+- R3.3: all seven header inputs and warehouse acknowledgement lock with busy, matching line inputs.
+- R3.4: native Alert confirms destructive image replacement when no exit boundary exists; stale confirmation cannot discard a different import.
+- R3.5: reset effect reacts to changed form/document data, not isDirty alone; no old cached reset after successful PUT/failed GET.
+- R3.6: resumed import is pinned only after task fetching ends without error; task refresh still cannot retarget an established review. Task read errors suppress review actions and block draft.
+- R3.7: backend decimal(18,6) contract confirmed; numeric rules unchanged.
+- R3.8: receipt-item DTO has no canonical barcodeValue and correction scans are disabled. Existing fallback explicitly supports SKU/legacy; no guessed barcode or broad product lookup/permission expansion added. Canonical barcode support for metadata-missing receipt rows remains a contract limitation, not silently claimed fixed.
+- R3.9: existing defensive navigation branch retained; no unrelated navigation changes.
+
+Verification: TypeScript/Expo lint and final test counts are recorded after final run below. Expanded deferred hook tests use a real QueryClient; header renders and fallback confirmation are exercised with native adapters mocked. Tests do not replace Android camera/focus/navigation or authenticated OCR acceptance. No package/lockfile/BE/DB changes, migration or server startup. Prior historical review text is preserved and superseded by this dated entry.
+
+Final verification: TypeScript PASS, Expo lint PASS, sequential regression 297/297 PASS (0 failed/skipped); OCR safety 14/14 PASS. Added an explicit reload button for committed review awaiting verification. GitNexus aggregate HIGH (21 symbols, 7 affected nodes; OCR route), reviewed direct callers. State READY_FOR_CODEX_REVIEW for source; native/live OCR acceptance pending. Proposed PR title/description saved outside repo for application after commit/push. No commit/push performed.

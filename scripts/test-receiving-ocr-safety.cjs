@@ -4,6 +4,7 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
+const { QueryClient } = require('@tanstack/react-query');
 
 function deferred() {
   let resolve;
@@ -26,10 +27,12 @@ function fixture() {
   const response = deferred();
   const sent = [];
   const remembered = [];
-  const query = { refetch: async () => undefined };
-  const context = { contextKey: 'warehouse-1:request-1', documentId: 'request-1', prefix: ['warehouse-1'],
+  const query = { refetch: async () => ({ isSuccess: true, isFetching: false, data: { id: 'import-1' } }) };
+  const client = new QueryClient();
+  const context = { client, contextKey: 'warehouse-1:request-1', documentId: 'request-1', prefix: ['warehouse-1'],
     scope: { warehouseId: 'warehouse-1' }, task: { data: { activeDocumentImportId: 'import-1' } },
     assertCurrent() {}, rememberReceipt: id => remembered.push(id), refresh: async () => undefined };
+  client.setQueryData(['warehouse-1', 'task', 'request-1'], context.task.data);
   const modules = {
     react: {
       useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], value => { slots[i] = value; }]; },
@@ -46,7 +49,7 @@ function fixture() {
       mutations.push(mutation); return mutation;
     } },
     'expo-image-picker': { launchImageLibraryAsync: () => picker.promise },
-    'sonner-native': { toast: { error() {}, success() {} } },
+    'sonner-native': { toast: { error() {}, warning() {}, success() {} } },
     '@/config/permission-codes': { P: { GOODS_RECEIPTS_CREATE: 'create' } },
     '@/features/auth/auth.store': { useAuth: auth },
     'expo-router/react-navigation': { useIsFocused: () => focused },
@@ -67,7 +70,9 @@ function fixture() {
   }, module, module.exports);
   const render = () => { cursor = 0; effects = []; mutations.length = 0;
     const result = module.exports.useInboundDocumentImport(context); effects.forEach(effect => effect()); return result; };
-  return { render, context, session, picker, token, response, sent, remembered,
+  return { render, context, query, session, picker, token, response, sent, remembered,
+    focus() { focused = true; return render(); },
+    remount() { slots.length = 0; mounted = true; focused = true; context.task.data = client.getQueryData(['warehouse-1', 'task', 'request-1']); return render(); },
     blockedBack() { exitGeneration++; },
     blur() { focused = false; render(); },
     unmount() { mounted = false; for (const slot of slots) slot?.cleanup?.(); } };
@@ -90,11 +95,12 @@ test('OCR picker double tap and context replacement never upload the old documen
   await pending; assert.deepEqual(f.sent, []);
 });
 
-test('OCR draft response arriving after unmount never remembers a receipt', async () => {
+test('committed draft after unmount stays successful and records recovery without updating the old screen', async () => {
   const f = fixture(); const state = f.render(); f.token.resolve();
   const pending = state.draft.mutationFn(); await Promise.resolve();
   assert.equal(f.sent.length, 1); f.unmount(); f.response.resolve('receipt-1');
-  await assert.rejects(pending, /thay đổi/); assert.deepEqual(f.remembered, []);
+  assert.equal(await pending, 'receipt-1'); assert.deepEqual(f.remembered, []);
+  assert.equal(f.context.client.getQueryData(['warehouse-1', 'task', 'request-1']).activeGoodsReceiptId, 'receipt-1');
 });
 
 test('OCR current draft remembers exactly the server result', async () => {
@@ -111,10 +117,12 @@ test('a blocked Back attempt does not discard a successful OCR upload', async ()
   await pending; assert.equal(f.render().importId, 'new-import');
 });
 
-test('actual blur invalidates an in-flight draft even without unmount', async () => {
+test('blur preserves a successful draft but never navigates until refocused', async () => {
   const f = fixture(); const state = f.render(); f.token.resolve();
   const pending = state.draft.mutationFn(); await Promise.resolve(); f.blur(); f.response.resolve('receipt-1');
-  await assert.rejects(pending, /thay đổi/); assert.deepEqual(f.remembered, []);
+  assert.equal(await pending, 'receipt-1'); assert.deepEqual(f.remembered, ['receipt-1']);
+  assert.equal(f.render().goodsReceiptId, null);
+  assert.equal(f.focus().goodsReceiptId, 'receipt-1');
 });
 
 test('resumed import stays pinned when another upload changes the task; a new context resets it', () => {
@@ -139,6 +147,7 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
   const navigations = [];
   let replacements = 0;
   let confirmations = 0;
+  const alerts = [];
   let resets = 0;
   const refs = [];
   let cursor = 0;
@@ -147,10 +156,10 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
   const item = { status: 'ReadyForDraft', review: { lines: [{ sourceLineNumber: 1, inboundRequestItemId: 'line-1' }], extraction: {}, canCreateDraft: true } };
   const context = { canView: true, task: { data: { lines: [{ inboundRequestItemId: 'line-1', productSKU: 'SP01',
     productName: 'Product', remainingQuantity: 240, baseUnitName: 'Cái', enteredUnitName: 'Thùng' }] } } };
-  const ocr = { key: 'context-1', importId: 'import-1', documentImport: { data: item },
+  const ocr = { focused: true, key: 'context-1', importId: 'import-1', documentImport: { data: item },
     upload: {}, review: {}, draft: {}, reset() { replacements++; } };
   const jsx = (type, props) => ({ type, props });
-  const exit = { async request(action) { confirmations++; await protection().discard(); action(); } };
+  let exit = { async request(action) { confirmations++; await protection().discard(); action(); } };
   const modules = {
     react: { useCallback: callback => callback, useMemo: callback => callback(),
       useRef: value => refs[cursor++] ??= { current: value }, useEffect: effect => effects.push(effect) },
@@ -160,7 +169,7 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
     '@hookform/resolvers/zod': { zodResolver() {} },
     'expo-router': { router: { replace(route) { navigations.push(route); } } },
     'lucide-react-native': {},
-    'react-native': { FlatList: 'FlatList', View: 'View', Text: 'Text', StyleSheet: { create: value => value } },
+    'react-native': { Alert: { alert: (...args) => alerts.push(args) }, FlatList: 'FlatList', View: 'View', Text: 'Text', StyleSheet: { create: value => value } },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '@/components/ui/alert-banner': { AlertBanner: 'AlertBanner' },
     '@/components/ui/button': { Button: 'Button' },
@@ -203,4 +212,82 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
   form.formState.isDirty = false; ocr.goodsReceiptId = 'receipt-verified-by-hook'; render();
   assert.ok(resets > 0);
   assert.deepEqual(navigations, [{ pathname: '/(account)/receiving/[id]', params: { id: 'request-1' } }]);
+  ocr.goodsReceiptId = null;
+  let retries = 0; ocr.reviewNeedsRefresh = true; ocr.refreshReview = async () => { retries++; };
+  render().props.children.props.ListFooterComponent.props.children.find(node => node?.props?.label === 'Tải lại kết quả kiểm tra').props.onPress();
+  assert.equal(retries, 1); ocr.reviewNeedsRefresh = false;
+  form.formState.isDirty = true; exit = null;
+  const beforeAlert = replacements;
+  const replacementButton = () => render().props.children.props.ListFooterComponent.props.children.find(node => node?.props?.label === 'Chọn tệp khác');
+  replacementButton().props.onPress();
+  assert.equal(alerts.length, 1); assert.equal(replacements, beforeAlert);
+  ocr.importId = 'import-3'; render();
+  alerts[0][2][1].onPress(); assert.equal(replacements, beforeAlert, 'stale confirmation cannot discard a replacement document');
+  replacementButton().props.onPress(); alerts[1][2][1].onPress();
+  assert.equal(replacements, beforeAlert + 1);
+
+});
+
+
+test('successful upload during blur or unmount keeps its task recovery ID', async () => {
+  for (const exit of ['blur', 'unmount']) {
+    const f = fixture(); const pending = f.render().choose('library');
+    f.picker.resolve({ canceled: false, assets: [{ uri: 'photo', mimeType: 'image/jpeg', fileSize: 100 }] });
+    f.token.resolve(); await new Promise(resolve => setImmediate(resolve));
+    f[exit](); f.response.resolve('new-import'); await pending;
+    assert.equal(f.context.client.getQueryData(['warehouse-1', 'task', 'request-1']).activeDocumentImportId, 'new-import');
+    if (exit === 'unmount') assert.equal(f.remount().importId, 'new-import');
+    else assert.equal(f.focus().importId, 'new-import');
+  }
+});
+
+test('a committed response after a session change cannot repopulate the old cache or current screen', async () => {
+  const f = fixture(); const pending = f.render().draft.mutationFn(); f.token.resolve(); await Promise.resolve();
+  f.session.loginSessionId = 'session-2'; f.render(); f.context.client.clear(); f.response.resolve('old-receipt');
+  assert.equal(await pending, 'old-receipt');
+  assert.deepEqual(f.remembered, []); assert.equal(f.context.client.getQueryCache().getAll().length, 0);
+});
+
+test('PUT success followed by GET failure is successful but blocks draft until a verified retry', async () => {
+  const f = fixture(); f.query.refetch = async () => ({ error: new Error('GET unavailable') });
+  const form = { header: {}, lines: [] }; f.token.resolve(); f.response.resolve();
+  const result = await f.render().review.mutationFn(form);
+  assert.equal(result.submitted, form); assert.equal(result.saved, undefined);
+  const blocked = f.render(); assert.equal(blocked.reviewNeedsRefresh, true);
+  await assert.rejects(blocked.draft.mutationFn(), /tải lại/);
+  assert.equal(f.sent.length, 1);
+  f.query.refetch = async () => ({ isSuccess: true, isFetching: false, data: { id: 'import-1', status: 'NeedsReview' } });
+  await blocked.refreshReview(); assert.equal(f.render().reviewNeedsRefresh, false);
+});
+
+
+test('OCR header inputs and warehouse acknowledgement lock during save', () => {
+  const jsx = (type, props) => ({ type, props });
+  const modules = {
+    react: {}, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'lucide-react-native': {},
+    'react-native': { Pressable: 'Pressable', View: 'View', Text: 'Text', StyleSheet: { create: value => value } },
+    '@/components/ui/alert-banner': { AlertBanner: 'AlertBanner' },
+    '@/components/ui/button': { Button: 'Button' },
+    '@/components/ui/status-pill': { StatusPill: 'StatusPill' },
+    '@/components/ui/text-field': { TextField: 'TextField' },
+    '@/constants/theme': { FontFamily: {}, Radius: {} }, '@/hooks/use-theme': { useTheme: () => ({}) },
+  };
+  const filename = path.join(__dirname, '../src/features/inbound-document-import/components/document-import-panels.tsx');
+  const output = ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const module = { exports: {} };
+  vm.runInThisContext(`(function(require,module,exports){${output}\n})`, { filename })(name => { assert.ok(name in modules, name); return modules[name]; }, module, module.exports);
+  const collect = node => {
+    if (!node || typeof node !== 'object') return [];
+    if (Array.isArray(node)) return node.flatMap(collect);
+    if (typeof node.type === 'function') return collect(node.type(node.props));
+    return [node, ...collect(node.props?.children)];
+  };
+  for (const disabled of [true, false]) {
+    const nodes = collect(module.exports.ReviewHeader({ disabled, item: {}, review: { lines: [], blockingErrors: [], warnings: [], hasWarehouseMismatch: true },
+      header: Object.fromEntries(module.exports.HEADER_KEYS.map(key => [key, ''])), acknowledged: false, onHeaderChange() {}, onAcknowledge() {} }));
+    const inputs = nodes.filter(node => node.type === 'TextField');
+    assert.equal(inputs.length, 7); assert.ok(inputs.every(node => node.props.editable === !disabled));
+    const checkbox = nodes.find(node => node.props?.accessibilityRole === 'checkbox');
+    assert.equal(checkbox.props.disabled, disabled); assert.equal(checkbox.props.accessibilityState.disabled, disabled);
+  }
 });
