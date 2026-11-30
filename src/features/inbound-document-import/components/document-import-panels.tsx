@@ -108,6 +108,7 @@ export const HEADER_KEYS = Object.keys(HEADER_ROWS) as HeaderKey[];
 
 interface EditableHeaderRowProps {
   readonly row: HeaderRowConfig;
+  readonly disabled?: boolean;
   readonly field?: ExtractedTextField;
   readonly reference?: string | null;
   readonly value: string;
@@ -115,7 +116,7 @@ interface EditableHeaderRowProps {
   readonly onChange: (value: string) => void;
 }
 /** OCR can misread any header value; every field stays editable so a validation error is always fixable before save. */
-function EditableHeaderRow({ row, field, reference, value, error, onChange }: EditableHeaderRowProps) {
+function EditableHeaderRow({ disabled, row, field, reference, value, error, onChange }: EditableHeaderRowProps) {
   const theme = useTheme();
   const edited = value.trim() !== (field?.value ?? '').trim();
   // rawValue keeps the OCR text after a saved correction; value then holds the corrected one.
@@ -127,7 +128,7 @@ function EditableHeaderRow({ row, field, reference, value, error, onChange }: Ed
       <FieldLabel label={row.label} field={field} />
       {edited ? <StatusPill label="Chưa lưu" tone="primary" /> : field ? <VerificationPill field={field} /> : null}
     </View>
-    <TextField label={row.label} hideLabel value={value} onChangeText={onChange} autoCapitalize={row.autoCapitalize ?? 'none'}
+    <TextField editable={!disabled} label={row.label} hideLabel value={value} onChangeText={onChange} autoCapitalize={row.autoCapitalize ?? 'none'}
       keyboardType={row.date ? 'numbers-and-punctuation' : 'default'}
       placeholder={row.date ? 'YYYY-MM-DD' : reference ?? undefined} error={error} hint={hint} />
     {ocrRead.trim() !== value.trim() ? <Text style={[styles.meta, { color: theme.textSecondary }]}>OCR đọc: {ocrRead || '—'}</Text> : null}
@@ -137,6 +138,7 @@ function EditableHeaderRow({ row, field, reference, value, error, onChange }: Ed
 }
 
 interface ReviewHeaderProps {
+  readonly disabled?: boolean;
   readonly item: DocumentImport;
   readonly review: DocumentReview;
   readonly acknowledged: boolean;
@@ -145,7 +147,7 @@ interface ReviewHeaderProps {
   readonly headerErrors?: Partial<Record<HeaderKey, { readonly message?: string }>>;
   readonly onHeaderChange: (key: HeaderKey, value: string) => void;
 }
-export function ReviewHeader({ item, review, acknowledged, onAcknowledge, header, headerErrors, onHeaderChange }: ReviewHeaderProps) {
+export function ReviewHeader({ disabled, item, review, acknowledged, onAcknowledge, header, headerErrors, onHeaderChange }: ReviewHeaderProps) {
   const theme = useTheme();
   const extraction = review.extraction;
   const file = [item.fileName, item.extractionModel].filter(Boolean).join(' · ');
@@ -161,7 +163,7 @@ export function ReviewHeader({ item, review, acknowledged, onAcknowledge, header
       <View>
         {HEADER_KEYS.map(key => {
           const row = HEADER_ROWS[key];
-          return <EditableHeaderRow key={key} row={row} field={extraction?.[key]} value={header[key]}
+          return <EditableHeaderRow disabled={disabled} key={key} row={row} field={extraction?.[key]} value={header[key]}
             reference={row.reference ? review[row.reference] : null}
             error={headerErrors?.[key]?.message} onChange={value => onHeaderChange(key, value)} />;
         })}
@@ -171,7 +173,7 @@ export function ReviewHeader({ item, review, acknowledged, onAcknowledge, header
     {review.blockingErrors.length > 0 && <AlertBanner variant="destructive" title={`Lỗi cần xử lý (${review.blockingErrors.length})`}
       description={bullets(review.blockingErrors)} />}
     {review.warnings.length > 0 && <AlertBanner title={`Cảnh báo (${review.warnings.length})`} description={bullets(review.warnings)} />}
-    {review.hasWarehouseMismatch && <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: acknowledged }}
+    {review.hasWarehouseMismatch && <Pressable accessibilityRole="checkbox" disabled={disabled} accessibilityState={{ checked: acknowledged, disabled }}
       onPress={() => onAcknowledge(!acknowledged)}
       style={({ pressed }) => [styles.check, acknowledged
         ? { backgroundColor: theme.card, borderColor: theme.primary }

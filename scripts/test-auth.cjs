@@ -139,6 +139,7 @@ function apiFixture(
 ) {
   return loadSource('src/lib/api.ts', {
     './token-storage': { tokenStorage: storage },
+    './jwt': loadSource('src/lib/jwt.ts'),
     axios: { create: axios.create, post: refresh },
   });
 }
@@ -321,6 +322,7 @@ test('offline logout still clears credentials, cached queries and pending 2FA', 
   const events = [];
   const { useAuth } = loadSource('src/features/auth/auth.store.ts', {
     '@/lib/api': { setSessionExpiredHandler: () => undefined },
+    '@/lib/jwt': loadSource('src/lib/jwt.ts'),
     '@/lib/token-storage': { tokenStorage: { clear: async () => events.push('tokens') } },
     '@/lib/form-draft-storage': { formDraftStorage: { clear: async () => events.push('drafts') } },
     '@/providers/query-provider': { clearSessionQueries: async () => events.push('queries') },

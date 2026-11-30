@@ -8,11 +8,13 @@ import { FontFamily, Radius } from '@/constants/theme';
 import { ScanCodeButton } from '@/features/scanner/components/scan-code-button';
 import { useTheme } from '@/hooks/use-theme';
 
+import { codesMatch } from '@/features/scanner/warehouse-scan';
+
 import { getFullReceiptQuantity } from '../../receiving';
 import type { ReceiptForm, ReceivingTask } from '../../receiving.schema';
 
 export interface ReceiptEditorLine {
-  inboundRequestItemId: string; productSKU: string; productName: string;
+  productId?: string; barcodeValue?: string | null; inboundRequestItemId: string; productSKU: string; productName: string;
   baseUnitId: string; baseUnitName: string; enteredUnitId: string; enteredUnitName: string;
   isLotTracked: boolean; remainingQuantity: number; conversionFactorSnapshot?: number;
 }
@@ -75,7 +77,9 @@ export const ReceiptLineFields = memo(function ReceiptLineFields({ form, index, 
         title={`Quét mã ${sku}`} status={`Đã quét: ${scanned} ${unitName} · Số lượng thực nhận sau xác nhận: ${baseQty + scanned}`} disabled={busy}
         onOpen={() => setScanCount(0)}
         onScan={code => {
-          if (code.trim().toLowerCase() !== sku.trim().toLowerCase()) return false;
+          const metadata = taskLine && taskLine.productId === item.productId && taskLine.inboundRequestItemId === item.inboundRequestItemId ? taskLine : item;
+          const legacyCode = item.productId ? `${sku}-${item.productId.replace(/-/g, '')}` : null;
+          if (!codesMatch(code, sku, metadata.barcodeValue, legacyCode)) return false;
           setScanCount(scanCount.current + 1);
           return true;
         }}

@@ -595,3 +595,68 @@ Validation: 273/273 tests, TypeScript, Expo lint and diff check pass. New tests 
 Fixed the three review findings: subscribe to RHF isDirty with useFormState for first-exit/reload protection; discover a scoped pending return command by task ID before requiring current assignment, so lost Return acknowledgements can still reach immutable replay; display acknowledged supplier quantities and customer condition/location immediately on success, even if no fresh read is available. Recovery lookup is restricted by API, account, warehouse, feature and supplier flag; it grants no new execution capability and the original command still undergoes schema/fingerprint/session checks and BE authorization. Completed success suppresses obsolete read errors.
 
 Validation: 275/275 tests pass, including secure-storage recovery isolation and immutable acknowledged-result regressions; TypeScript passes. No BE/web edit, database action, commit or push. Native acceptance pending.
+
+
+## Mobile dev validation repair — 2026-11-29
+
+Implemented on feat/huytv after fast-forwarding origin/dev d3c379b. Implementer: Codex; verification is self-review. State: READY_FOR_CODEX_REVIEW.
+
+- Navigation reset validates nested complete versus partial navigation state explicitly; partial/stale state returns null for the existing route fallback. Preserve complete RESET payloads, Home/Tasks identity, filters and exit/draft guards. Added partial nested-state regression coverage.
+- TypeScript explicitly loads existing Expo types (including CSS declarations), and limits root inputs to src plus Expo generated declarations. Old node_modules.before-* backup trees no longer enter TypeScript or ESLint scans; no backup deleted or moved.
+- Updated existing test mocks for callable Zustand useAuth, warehouse task schema, JWT helper, cycle-count labels/status UI and receipt quantity helper. Kept production auth, inventory, notifications and receipt logic unchanged.
+- GitNexus index refreshed; navigation impact LOW. Manually checked ScreenExitBoundary caller because graph coverage omitted it. Removed only the tool-generated AGENTS/CLAUDE appendices afterward.
+- Removed unused TextInput value import from supplier-return-line.tsx (TextInputInstance type remains); no return workflow behavior change. File impact LOW.
+- Configured __dirname and disabled React-renderer-only hook call checks strictly for Node test fixtures (scripts/test-*.cjs), without disabling hook rules in application code. Removed an unused fixture variable while retaining the initial render call.
+- Verification: pnpm exec tsc --noEmit passed; all 282 Node tests passed, 0 failed/skipped. Expo lint passed without errors or warnings. Run pnpm with local process setting pnpm_config_verify_deps_before_run=false to prevent an automatic reinstall in this machine's mismatched dependency installation; no manifest/lockfile or .env changes.
+- Original checkout-relative missing FE comparison file was environmental; receiving comparison passes in the normal sibling-repository layout. Logs: ../outputs/mobile-working-fix-full-tests-20261129.log.
+- No DB operations, native/emulator/camera acceptance, commit, push or merge. Device acceptance of Home/Tasks navigation remains pending.
+- Final repeat: 282/282 tests passed sequentially (--test-concurrency=1). Parallel verification processes exited abnormally before tests; no root cause established. C had only about 0.25 GB free during diagnosis. Sequential TypeScript passed with a 1024 MB Node heap cap. Final lint includes src and all scripts using a 768 MB heap cap; no dependencies installed or disk cleanup performed. Evidence: ../outputs/mobile-working-final-sequential-20261129.log.
+
+
+## 2026-11-29 — Staff receiving F1–F5 (Codex implementer/self-review)
+
+Branch `feat/huytv`, baseline `ffb70e4`. Implemented the plan `outputs/ke-hoach-sua-staff-nhan-hang-mobile-20261129.md`. This is implementation and self-review, not an independent review. Changes are uncommitted.
+
+- F1: exact scaled decimal packaging comparisons for receiving and Receive Full; no import cycle with putaway. Reject nonfinite, negative, invalid precision/factor, unsafe scale and real overage.
+- F2: scan compares SKU, server barcodeValue and legacy SKU-productId only for the current product; receipt rows carry productId and only use matching task metadata. Missing task barcode falls back to SKU/legacy, not a guessed transliteration.
+- F3: OCR exit boundary registers dirty/discard; replacing the file requests confirmation. Background refresh preserves dirty review; successful save resets from the refreshed server review, and failure retains edits.
+- F4: upload/review/draft carry assertCurrentContext through the existing API interceptor; lease checks session, route lifetime/generation, context and import identity. Picker taps are locked. Old success cannot remember a receipt or reuse prior mutation data for routing.
+- F5: remaining quantity is formatted with baseUnitName, without modifying OCR quantities.
+
+Verification: TypeScript PASS; Expo lint PASS; sequential Node regression 289/289 PASS, 0 skipped. New tests cover decimal conversion/overage, current/legacy/wrong-product scan codes, deferred token with changed session, picker replacement/double tap, late response after unmount, valid draft success, dirty refresh/file replacement and base-unit display. `git diff --check` PASS.
+
+GitNexus: index refreshed with `--index-only`. Pre-change symbol impacts LOW; aggregate detect_changes HIGH (50 touched symbols / 8 reported execution flows), concentrated in receiving editor and OCR route. Source/callers reviewed in addition to graph; no backend/FE, stock posting, approval, dependency, config or database changes. No commit/push/deploy.
+
+Pending acceptance: physical Android camera/barcode, native Back/Home, live OCR round-trip and DB stock/approval checks. Component/hook mocks do not replace these checks. No database commands/writes were run. Full plan matrix remains partially pending, not 25/25 accepted.
+
+
+### Follow-up self-review fixes — 2026-11-29
+
+Resolved the three OCR review findings without changing the shared exit boundary or API interceptor:
+
+1. Request leases now follow actual route focus/lifetime and session/context/import identity. A blocked Back/Home attempt no longer invalidates a valid pending command; actual blur/unmount still invalidates it.
+2. The resumed import is pinned per context, so task refresh cannot silently retarget a dirty review. Form identity includes importId and stale save callbacks cannot reset a replacement form.
+3. A successful draft command stores a verified receipt result scoped to context/import. The screen can navigate using it even if the subsequent GET refresh fails. Refresh failure is logged separately and does not turn a committed command into a failed command.
+
+Added regression checks for blocked Back during successful upload, real blur during draft, changed active import, refresh failure after commit, context isolation of the completed receipt and screen navigation using the verified fallback. Native Android/live acceptance remains pending. No DB commands, commit, push or deployment performed.
+
+Final follow-up verification: TypeScript and Expo lint PASS; full sequential regression 293/293 PASS (0 failed/skipped); OCR safety 10/10 PASS after the final callback guard. Aggregate GitNexus risk remains HIGH (53 touched symbols, 8 execution flows); source review confines this task to mobile receiving/OCR. Native/live acceptance remains pending.
+
+
+## 2026-11-30 — PR #63 OCR review corrections (Codex implementer)
+
+User resumed mobile review fixes; baseline 826b115 on feat/huytv. This is implementation/self-review, not independent acceptance. No commit/push/PR metadata update yet.
+
+- R3.1: pre-dispatch generation/focus/session/import guards retained. After POST resolves successfully no stale-screen exception changes it into failure. Same-session/scope results update the existing task/document query cache; mounted local state remains keyed by context/import. Blur does not discard results; unmount records cache recovery without touching old screen state. Changed session/context cannot refill cache or trigger navigation. Navigation requires current focus.
+- R3.2: PUT success and follow-up GET are distinct. GET/invalidation failure returns the submitted form as saved plus a warning, not a failed PUT; verified draft creation remains blocked until successful explicit reload. Cached ReadyForDraft cannot authorize draft during read error/refetch. Form identity and dirty protection remain.
+- R3.3: all seven header inputs and warehouse acknowledgement lock with busy, matching line inputs.
+- R3.4: native Alert confirms destructive image replacement when no exit boundary exists; stale confirmation cannot discard a different import.
+- R3.5: reset effect reacts to changed form/document data, not isDirty alone; no old cached reset after successful PUT/failed GET.
+- R3.6: resumed import is pinned only after task fetching ends without error; task refresh still cannot retarget an established review. Task read errors suppress review actions and block draft.
+- R3.7: backend decimal(18,6) contract confirmed; numeric rules unchanged.
+- R3.8: receipt-item DTO has no canonical barcodeValue and correction scans are disabled. Existing fallback explicitly supports SKU/legacy; no guessed barcode or broad product lookup/permission expansion added. Canonical barcode support for metadata-missing receipt rows remains a contract limitation, not silently claimed fixed.
+- R3.9: existing defensive navigation branch retained; no unrelated navigation changes.
+
+Verification: TypeScript/Expo lint and final test counts are recorded after final run below. Expanded deferred hook tests use a real QueryClient; header renders and fallback confirmation are exercised with native adapters mocked. Tests do not replace Android camera/focus/navigation or authenticated OCR acceptance. No package/lockfile/BE/DB changes, migration or server startup. Prior historical review text is preserved and superseded by this dated entry.
+
+Final verification: TypeScript PASS, Expo lint PASS, sequential regression 297/297 PASS (0 failed/skipped); OCR safety 14/14 PASS. Added an explicit reload button for committed review awaiting verification. GitNexus aggregate HIGH (21 symbols, 7 affected nodes; OCR route), reviewed direct callers. State READY_FOR_CODEX_REVIEW for source; native/live OCR acceptance pending. Proposed PR title/description saved outside repo for application after commit/push. No commit/push performed.

@@ -422,3 +422,20 @@ test('batch putaway command accepts entered-unit rows and rejects mixed quantity
   assert.equal(schema.putAwayCommandSchema.safeParse({ ...body, lines: [{ ...body.lines[0], quantity: 5 }] }).success, false);
   assert.equal(schema.putAwayCommandSchema.safeParse({ ...body, lines: [body.lines[0], body.lines[0]] }).success, false);
 });
+
+
+test('decimal packaging accepts exact 0.1 times 3 without accepting a real overage', () => {
+  const packagingId = '99999999-9999-9999-9999-999999999999';
+  const original = { ...task().lines[0], remainingQuantity: 0.3, enteredUnitId: packagingId,
+    conversionFactorSnapshot: 3, enteredUnitQuantityPrecision: 2, baseUnitQuantityPrecision: 2 };
+  assert.equal(logic.getFullReceiptQuantity(original, packagingId), 0.1);
+  const value = { ...form(), lines: [{ ...line(), enteredUnitId: packagingId, receivedQty: 0.1 }] };
+  logic.assertReceiptQuantities(value, task({ lines: [original] }));
+  for (const receivedQty of [0.11, 0.101, NaN, Infinity, -1]) {
+    assert.throws(() => logic.assertReceiptQuantities({ ...value, lines: [{ ...value.lines[0], receivedQty }] }, task({ lines: [original] })));
+  }
+  assert.equal(logic.getFullReceiptQuantity({ ...original, remainingQuantity: 0.31 }, packagingId), null);
+  for (const conversionFactorSnapshot of [0, -1, Infinity, NaN]) {
+    assert.equal(logic.getFullReceiptQuantity({ ...original, conversionFactorSnapshot }, packagingId), null);
+  }
+});

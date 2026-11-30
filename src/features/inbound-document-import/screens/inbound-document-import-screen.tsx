@@ -1,9 +1,9 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { router } from 'expo-router';
 import { CircleCheck, FilePlus2, Info, RotateCcw, Save } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useFieldArray, useForm, useWatch } from 'react-hook-form';
-import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AlertBanner } from '@/components/ui/alert-banner';
@@ -11,8 +11,9 @@ import { Button } from '@/components/ui/button';
 import type { SelectionOption } from '@/components/ui/selection-field';
 import { FontFamily, MaxContentWidth, Radius } from '@/constants/theme';
 import { useReceiptContext } from '@/features/receiving/hooks/use-receipt-context';
-import { useExitProtection, useScreenSubtitle } from '@/hooks/use-screen-exit';
+import { useExitProtection, useScreenExit, useScreenSubtitle } from '@/hooks/use-screen-exit';
 import { useTheme } from '@/hooks/use-theme';
+import { formatQuantity } from '@/lib/number-format';
 import { getApiErrorMessage } from '@/lib/api-error';
 
 import { FailedPanel, HEADER_KEYS, HEADER_ROWS, ReviewHeader, UploadPanel } from '../components/document-import-panels';
@@ -54,7 +55,7 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
   const task = context.task.data;
   const item = ocr.documentImport.data;
   const review = item?.review ?? null;
-  const busy = ocr.picking || ocr.upload.isPending || ocr.review.isPending || ocr.draft.isPending;
+  const busy = ocr.picking || ocr.upload.isPending || ocr.review.isPending || ocr.draft.isPending || context.task.isFetching;
 
   const form = useForm<ReviewForm>({ resolver: zodResolver(reviewFormSchema), defaultValues: EMPTY_FORM });
   const { fields } = useFieldArray({ control: form.control, name: 'lines' });
@@ -63,19 +64,38 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
   const watchedLines = useWatch({ control: form.control, name: 'lines' });
   const headerValues = useWatch({ control: form.control, name: 'header' });
 
-  useEffect(() => { form.reset(toForm(item)); }, [item, form]);
-
-  const goodsReceiptId = item?.goodsReceiptId ?? (ocr.draft.isSuccess ? ocr.draft.data : null);
+  const exit = useScreenExit();
+  const formKey = JSON.stringify([ocr.key, ocr.importId]);
+  const previousKey = useRef(formKey);
+  const previousItem = useRef<DocumentImport | undefined>(undefined);
   useEffect(() => {
-    if (goodsReceiptId) router.replace({ pathname: '/(account)/receiving/[id]', params: { id: documentId } });
-  }, [goodsReceiptId, documentId]);
+    const changed = previousKey.current !== formKey;
+    const itemChanged = previousItem.current !== item;
+    previousItem.current = item;
+    previousKey.current = formKey;
+    if (changed || (itemChanged && !isDirty)) form.reset(toForm(item));
+  }, [item, form, isDirty, formKey]);
+  function replaceDocument() {
+    const replace = () => { form.reset(EMPTY_FORM); ocr.reset(); };
+    if (exit) void exit.request(replace, 'chọn tệp khác', true);
+    else if (!isDirty) replace();
+    else Alert.alert('Bỏ thay đổi chưa lưu?', 'Các thay đổi rà soát sẽ bị bỏ khi chọn ảnh khác.', [
+      { text: 'Tiếp tục chỉnh sửa', style: 'cancel' },
+      { text: 'Chọn ảnh khác', style: 'destructive', onPress: () => { if (previousKey.current === formKey && !busy) replace(); } },
+    ]);
+  }
+
+  const goodsReceiptId = ocr.goodsReceiptId ?? item?.goodsReceiptId;
+  useEffect(() => {
+    if (ocr.focused && context.canView && goodsReceiptId && !isDirty && !busy) router.replace({ pathname: '/(account)/receiving/[id]', params: { id: documentId } });
+  }, [ocr.focused, goodsReceiptId, documentId, context.canView, isDirty, busy]);
 
   useScreenSubtitle(context.canView ? task?.inboundRequestCode : undefined);
-  useExitProtection(() => ({ busy }));
+  useExitProtection(() => ({ busy, dirty: isDirty, discard: async () => { form.reset(toForm(item)); } }));
 
   const options = useMemo<readonly SelectionOption[]>(() => (task?.lines ?? []).map(line => ({
     value: line.inboundRequestItemId, label: `${line.productSKU} · ${line.productName}`,
-    description: `Còn ${line.remainingQuantity} ${line.enteredUnitName}`,
+    description: `Còn ${formatQuantity(line.remainingQuantity)} ${line.baseUnitName}`,
   })), [task?.lines]);
   const lotTracked = useMemo(() => new Map((task?.lines ?? []).map(line => [line.inboundRequestItemId, line.isLotTracked])), [task?.lines]);
 
@@ -106,25 +126,25 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
       <Button label="Thử lại" onPress={() => void context.task.refetch()} />
     </AlertBanner>;
     if (ocr.upload.isPending) return <Loading title="Đang phân tích chứng từ" description="AI đang đọc phiếu, có thể mất chút thời gian." />;
-    if (!ocr.importId) return <UploadPanel busy={ocr.picking} onPick={source => void ocr.choose(source)} />;
+    if (!ocr.importId) return <UploadPanel busy={busy} onPick={source => void ocr.choose(source)} />;
     if (ocr.documentImport.isLoading) return <Loading title="Đang tải kết quả AI…" />;
     if (ocr.documentImport.isError || !item) return <AlertBanner variant="destructive" title="Không tải được kết quả AI"
       description={getApiErrorMessage(ocr.documentImport.error, 'Vui lòng thử lại.')}>
-      <Button label="Thử lại" onPress={() => void ocr.documentImport.refetch()} />
-      <Button label="Chọn tệp khác" variant="outline" onPress={ocr.reset} />
+      <Button label="Thử lại" onPress={() => void ocr.refreshReview()} />
+      <Button label="Chọn tệp khác" variant="outline" onPress={replaceDocument} />
     </AlertBanner>;
-    if (item.status === 'Failed' || !review) return <FailedPanel item={item} onRetry={ocr.reset} onManual={() => router.back()} />;
-    return <ReviewHeader item={item} review={review} acknowledged={acknowledged}
+    if (item.status === 'Failed' || !review) return <FailedPanel item={item} onRetry={replaceDocument} onManual={() => router.back()} />;
+    return <ReviewHeader disabled={busy} item={item} review={review} acknowledged={acknowledged}
       onAcknowledge={value => form.setValue('acknowledgeWarehouseMismatch', value, { shouldDirty: true })}
       header={headerValues} headerErrors={errors.header}
       onHeaderChange={(key, value) => form.setValue(`header.${key}`, value, { shouldDirty: true, shouldValidate: true })} />;
   }
 
-  const reviewing = !!review && item?.status !== 'Failed';
-  const canDraft = reviewing && !isDirty && item?.status === 'ReadyForDraft' && !!review?.canCreateDraft;
+  const reviewing = !!review && !context.task.isError && item?.status !== 'Failed';
+  const canDraft = reviewing && !ocr.reviewNeedsRefresh && !ocr.documentImport.isError && !ocr.documentImport.isFetching && !isDirty && item?.status === 'ReadyForDraft' && !!review?.canCreateDraft;
   const step = canDraft ? 2 : ocr.importId ? 1 : 0;
   const notice = canDraft ? 'Đã sẵn sàng tạo phiếu nhận hàng nháp.'
-    : isDirty ? 'Lưu thay đổi trước khi tạo phiếu nháp.' : 'Xử lý hết lỗi rồi lưu lại để tạo phiếu nháp.';
+    : ocr.reviewNeedsRefresh ? 'Đã lưu. Tải lại kết quả kiểm tra trước khi tạo nháp.' : isDirty ? 'Lưu thay đổi trước khi tạo phiếu nháp.' : 'Xử lý hết lỗi rồi lưu lại để tạo phiếu nháp.';
   // The header sits above the line list, so name its invalid fields next to the save button.
   const invalidHeader = HEADER_KEYS.filter(key => errors.header?.[key]).map(key => HEADER_ROWS[key].label);
   const footer = reviewing ? <View style={styles.footer}>
@@ -134,12 +154,14 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
       {canDraft ? <CircleCheck size={18} color={theme.onSecondaryContainer} /> : <Info size={18} color={theme.textSecondary} />}
       <Text style={[styles.noticeText, { color: canDraft ? theme.onSecondaryContainer : theme.textSecondary }]}>{notice}</Text>
     </View>
+    {ocr.reviewNeedsRefresh && <Button label="Tải lại kết quả kiểm tra" variant="outline" loading={ocr.documentImport.isFetching}
+      disabled={busy || ocr.documentImport.isFetching} onPress={() => void ocr.refreshReview()} />}
     <Button label="Lưu và kiểm tra lại" variant={canDraft ? 'outline' : 'primary'} loading={ocr.review.isPending}
-      disabled={busy} onPress={() => void form.handleSubmit(values => ocr.review.mutate(values))()}
+      disabled={busy} onPress={() => { if (previousKey.current !== formKey) return; void form.handleSubmit(values => ocr.review.mutate(values, { onSuccess: result => { if (previousKey.current === formKey && ocr.focused) form.reset(result.saved ? toForm(result.saved) : result.submitted); } }))(); }}
       renderIcon={color => <Save size={18} color={color} />} />
     <Button label="Tạo phiếu nhận hàng nháp" loading={ocr.draft.isPending} disabled={busy || !canDraft} onPress={() => ocr.draft.mutate()}
       renderIcon={color => <FilePlus2 size={18} color={color} />} />
-    <Button label="Chọn tệp khác" variant="ghost" disabled={busy} onPress={ocr.reset}
+    <Button label="Chọn tệp khác" variant="ghost" disabled={busy} onPress={replaceDocument}
       renderIcon={color => <RotateCcw size={18} color={color} />} />
   </View> : undefined;
 
