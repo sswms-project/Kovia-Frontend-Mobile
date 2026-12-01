@@ -153,6 +153,7 @@ export function useStockIssue(documentId: string) {
     finally { lock.current = false; }
   }
   return { access, validId, canView, detail, actions, form, allowed, permission, mutation, notice,
+    assertPickingContext: () => assertCurrent(P.STOCK_ISSUE_REQUESTS_PICK),
     assertFieldReport: (key: string, version: string) => {
       assertCurrent(P.STOCK_ISSUE_REQUESTS_PICK);
       if (key !== contextKey || detail.data?.version !== version || detail.isError || detail.isFetching ||
