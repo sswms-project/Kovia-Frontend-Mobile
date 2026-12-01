@@ -9,6 +9,7 @@ import { getAllowedTabs, isMobileSupportedRole } from '@/features/auth/auth.perm
 import { useAuth } from '@/features/auth/auth.store';
 import { useMe } from '@/features/auth/hooks/use-me';
 import { usePushRegistration } from '@/features/notifications/use-push-registration';
+import { useWorkspaceNotificationRealtime } from '@/features/notifications/hooks/use-workspace-notification-realtime';
 import { useNewTaskAnnouncer } from '@/features/warehouse-task/hooks/use-new-task-announcer';
 
 export default function AppLayout() {
@@ -54,6 +55,7 @@ export default function AppLayout() {
 }
 
 function NewTaskAnnouncer() {
+  useWorkspaceNotificationRealtime();
   useNewTaskAnnouncer();
   usePushRegistration();
   return null;

@@ -639,11 +639,17 @@ test('handoff response racing a Home dialog is dropped, while a later fresh chec
 });
 
 
-function notificationRealtimeFixture(startFailures = 0, transfer) {
+function notificationRealtimeFixture(startFailures = 0, transfer, workspace = false) {
   const runtime = hooks(); const invalidations = []; const refreshes = []; const connections = [];
   const app = { currentState: 'active', addEventListener: (_, callback) => { app.change = callback; return { remove() { app.change = null; } }; } };
   const access = { valid: true }; const options = { enabled: true, identity: 'user', signature: 'scope' };
-  const client = { getQueryData: () => ({}), invalidateQueries: value => { invalidations.push(value.queryKey); return Promise.resolve(); } };
+  const invalidationOptions = [];
+  const selection = { identity: 'user', signature: 'scope', warehouseId: 'warehouse', revision: 1, transitioning: false };
+  const workspaceAccess = { selection, ready: true, validated: true,
+    profile: { data: { tenantId: 'tenant', permissions: ['notifications', 'tasks'] } } };
+  const client = { getQueryData: () => ({}), invalidateQueries: value => {
+    invalidations.push(value.queryKey); invalidationOptions.push(value); return Promise.resolve();
+  } };
   const onRefresh = event => refreshes.push(event);
   class HubConnectionBuilder {
     withUrl(url, config) { this.config = config; return this; }
@@ -671,10 +677,72 @@ function notificationRealtimeFixture(startFailures = 0, transfer) {
     '@/lib/token-storage': { tokenStorage: { get: async () => ({ accessToken: 'fixture-token' }) } },
     '../notifications': { assertNotificationContext: () => { if (!access.valid) throw new Error('revoked'); } },
   });
-  const render = () => runtime.render(() => useNotificationRealtime(options.enabled, options.identity, options.signature, onRefresh, transfer));
+  const { useWorkspaceNotificationRealtime } = workspace ? load('src/features/notifications/hooks/use-workspace-notification-realtime.ts', {
+    react: runtime.react, '@tanstack/react-query': { useQueryClient: () => client },
+    '@/config/permission-codes': { P: { NOTIFICATIONS_VIEW: 'notifications', WAREHOUSE_TASKS_VIEW_OWN: 'tasks' } },
+    '@/features/warehouse-access/hooks/use-warehouse-access': { useWarehouseAccess: () => workspaceAccess },
+    '@/features/warehouse-access/warehouse-access.store': { useWarehouseSelection: { getState: () => selection } },
+    './use-notification-realtime': { useNotificationRealtime },
+  }) : {};
+  const render = () => runtime.render(() => workspace ? useWorkspaceNotificationRealtime()
+    : useNotificationRealtime(options.enabled, options.identity, options.signature, onRefresh, transfer));
   render();
-  return { render, app, options, access, connections, invalidations, refreshes, cleanup: () => runtime.cleanup() };
+  return { render, app, options, access, connections, invalidations, invalidationOptions, selection, workspaceAccess,
+    refreshes, cleanup: () => runtime.cleanup() };
 }
+
+test('workspace realtime refreshes notifications and both current task feeds on assignment, connection and resume', async () => {
+  const f = notificationRealtimeFixture(0, undefined, true);
+  try {
+    await tick();
+    const connection = f.connections[0];
+    f.invalidations.length = 0; f.invalidationOptions.length = 0;
+    connection.handlers.NotificationCreated({ type: 'TaskAssigned', referenceType: 'StockIssueRequest', referenceId: 'issue' });
+    assert.deepEqual(f.invalidations, [['notifications', 'user'], ['warehouse', 'user', 'warehouse', 1]]);
+    const queryClient = new (require('@tanstack/react-query').QueryClient)();
+    const key = (resource, identity = 'user', warehouse = 'warehouse', revision = 1) => ['warehouse', identity, warehouse, revision, resource];
+    const currentTasks = [key('my-tasks'), key('warehouse-task-feed')];
+    const unrelated = [key('stock-issue'), key('receiving'), key('my-tasks', 'other-user'),
+      key('my-tasks', 'user', 'other-warehouse'), key('my-tasks', 'user', 'warehouse', 0)];
+    [...currentTasks, ...unrelated].forEach(queryKey => queryClient.setQueryData(queryKey, { preserved: true }));
+    await queryClient.invalidateQueries(f.invalidationOptions[1]);
+    currentTasks.forEach(queryKey => assert.equal(queryClient.getQueryState(queryKey).isInvalidated, true));
+    unrelated.forEach(queryKey => assert.equal(queryClient.getQueryState(queryKey).isInvalidated, false));
+    queryClient.clear();
+    f.invalidations.length = 0;
+    connection.reconnected();
+    assert.deepEqual(f.invalidations, [['notifications', 'user'], ['warehouse', 'user', 'warehouse', 1]]);
+    const late = connection.handlers.NotificationCreated;
+    f.app.change('background'); f.render(); f.invalidations.length = 0;
+    late(); assert.equal(f.invalidations.length, 0);
+    f.app.change('active'); f.render(); await tick();
+    assert.ok(f.invalidations.some(queryKey => queryKey[0] === 'warehouse'));
+    // Warehouse changes reject an old callback before React has cleaned up its connection.
+    f.invalidations.length = 0; f.selection.revision++;
+    f.connections.at(-1).handlers.NotificationCreated();
+    assert.ok(f.invalidations.every(queryKey => queryKey[0] === 'notifications'));
+    f.render(); await tick();
+    assert.deepEqual(f.invalidations.at(-1), ['warehouse', 'user', 'warehouse', 2]);
+  } finally { f.cleanup(); }
+});
+
+test('workspace realtime requires notification access and only refreshes task feeds with current task permission', async () => {
+  const f = notificationRealtimeFixture(0, undefined, true);
+  try {
+    await tick();
+    f.workspaceAccess.profile.data.permissions = ['notifications']; f.render(); await tick();
+    f.invalidations.length = 0;
+    f.connections.at(-1).handlers.NotificationCreated();
+    assert.deepEqual(f.invalidations, [['notifications', 'user']]);
+    const late = f.connections.at(-1).handlers.NotificationCreated;
+    f.workspaceAccess.validated = false; f.render(); f.invalidations.length = 0;
+    late(); assert.equal(f.invalidations.length, 0);
+    f.workspaceAccess.validated = true; f.workspaceAccess.profile.data.permissions = ['tasks']; f.render();
+    assert.equal(f.connections.length, 2);
+    const layout = readFileSync(path.resolve(root, 'src/app/(app)/_layout.tsx'), 'utf8');
+    assert.match(layout, /function NewTaskAnnouncer\(\)\s*\{\s*useWorkspaceNotificationRealtime\(\);/);
+  } finally { f.cleanup(); }
+});
 
 test('notification realtime refreshes on event/start/reconnect and stops delivering after background, revocation or cleanup', async () => {
   const f = notificationRealtimeFixture();
