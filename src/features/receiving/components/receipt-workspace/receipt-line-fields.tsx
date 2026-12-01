@@ -10,7 +10,7 @@ import { useTheme } from '@/hooks/use-theme';
 
 import { codesMatch } from '@/features/scanner/warehouse-scan';
 
-import { getFullReceiptQuantity } from '../../receiving';
+import { getFullReceiptQuantity, getReceiptScanAllowance } from '../../receiving';
 import type { ReceiptForm, ReceivingTask } from '../../receiving.schema';
 
 export interface ReceiptEditorLine {
@@ -42,6 +42,9 @@ export const ReceiptLineFields = memo(function ReceiptLineFields({ form, index, 
   const isBase = enteredUnitId === item.baseUnitId;
   const unitName = enteredUnitId === item.enteredUnitId ? item.enteredUnitName : item.baseUnitName;
   const factor = isBase ? 1 : item.conversionFactorSnapshot ?? 1;
+  const scanFactor = isBase ? 1 : enteredUnitId === item.enteredUnitId ? item.conversionFactorSnapshot : undefined;
+  const scanAllowance = getReceiptScanAllowance(item.remainingQuantity, scanFactor, baseQty);
+  const scanComplete = scanAllowance !== null && scanAllowance > 0 && scanned >= scanAllowance;
   const rejectedWatch = useWatch({ control: form.control, name: `lines.${index}.rejectedQty` });
   const damagedWatch = useWatch({ control: form.control, name: `lines.${index}.damagedQty` });
   const rejectedQty = Number.isFinite(rejectedWatch) ? rejectedWatch : 0;
@@ -74,25 +77,32 @@ export const ReceiptLineFields = memo(function ReceiptLineFields({ form, index, 
         <Text style={[styles.removeLabel, { color: theme.error }]}>Bỏ dòng</Text>
       </Pressable>}
       {expanded && !correction && <ScanCodeButton compact continuous label={baseQty > 0 ? `Quét đếm · ${baseQty}` : 'Quét đếm'}
-        title={`Quét mã ${sku}`} status={`Đã quét: ${scanned} ${unitName} · Số lượng thực nhận sau xác nhận: ${baseQty + scanned}`} disabled={busy}
+        title={`Quét mã ${sku}`} status={`${scanComplete ? `Đã quét đủ ${scanned} ${unitName} cho lượt này. Camera đã dừng.` : `Đã quét: ${scanned}/${scanAllowance ?? 0} ${unitName}`} · Số lượng thực nhận sau xác nhận: ${baseQty + scanned}`}
+        disabled={busy || scanAllowance === null || scanAllowance === 0}
+        stopAfterScan={() => scanAllowance !== null && scanCount.current >= scanAllowance}
         onOpen={() => setScanCount(0)}
         onScan={code => {
+          if (scanAllowance === null || scanCount.current >= scanAllowance) return false;
           const metadata = taskLine && taskLine.productId === item.productId && taskLine.inboundRequestItemId === item.inboundRequestItemId ? taskLine : item;
           const legacyCode = item.productId ? `${sku}-${item.productId.replace(/-/g, '')}` : null;
           if (!codesMatch(code, sku, metadata.barcodeValue, legacyCode)) return false;
           setScanCount(scanCount.current + 1);
           return true;
         }}
-        confirm={{ label: scanned > 0 ? `Xác nhận ${scanned} ${unitName}` : 'Xác nhận', disabled: scanned === 0, onPress: () => {
+        confirm={{ label: scanned > 0 ? `Xác nhận ${scanned} ${unitName}` : 'Xác nhận', disabled: scanned === 0 || scanAllowance === null || scanned > scanAllowance, onPress: () => {
+          if (scanAllowance === null || scanCount.current <= 0 || scanCount.current > scanAllowance) return;
           form.setValue(`lines.${index}.receivedQty`, baseQty + scanCount.current, { shouldDirty: true, shouldValidate: true });
           setScanCount(0);
         } }}
         onBeforeClose={() => scanCount.current === 0 || new Promise<boolean>(resolve => Alert.alert('Bỏ lượt quét?',
           `${scanCount.current} ${unitName} đã quét chưa được xác nhận sẽ không được cộng vào Số lượng thực nhận.`,
-          [{ text: 'Quét tiếp', style: 'cancel', onPress: () => resolve(false) }, { text: 'Bỏ', style: 'destructive', onPress: () => { setScanCount(0); resolve(true); } }],
+          [{ text: scanComplete ? 'Giữ lượt quét' : 'Quét tiếp', style: 'cancel', onPress: () => resolve(false) }, { text: 'Bỏ', style: 'destructive', onPress: () => { setScanCount(0); resolve(true); } }],
           { cancelable: true, onDismiss: () => resolve(false) }))} />}
     </View>
     {!correction && <Text style={[styles.text, { color: theme.textSecondary }]}>Còn được nhận: {`${item.remainingQuantity}\u00a0${item.baseUnitName.replace(/ /g, '\u00a0')}`}</Text>}
+    {expanded && !correction && (scanAllowance === null || scanAllowance === 0) && <Text style={[styles.text, { color: theme.textSecondary }]}>
+      {scanAllowance === null ? 'Kiểm tra đơn vị và số lượng đã nhập trước khi quét.' : 'Không còn đủ số lượng cho một lượt quét theo đơn vị đang chọn.'}
+    </Text>}
     {expanded && <>
     {units.length > 1 && <Controller control={form.control} name={`lines.${index}.enteredUnitId`} render={({ field }) =>
       <View accessibilityRole="radiogroup" accessibilityLabel={`Đơn vị nhận ${sku}`} style={[styles.segment, { borderColor: theme.border }]}>

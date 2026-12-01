@@ -786,7 +786,8 @@ test('receipt line collapses and reopens without removing or resetting entered v
   const render = () => nodes(runtime.render(() => ReceiptLineFields(props)));
   let tree = render();
   const scan = tree.find(node => node.type === 'ScanCodeButton');
-  for (const value of [' SP01 ', 'normalized-id', `SP01-${productId.replace(/-/g, '')}`]) assert.equal(scan.props.onScan(value), true);
+  assert.equal(scan.props.disabled, true, 'an already-overfilled line cannot start another scan session');
+  for (const value of [' SP01 ', 'normalized-id', `SP01-${productId.replace(/-/g, '')}`]) assert.equal(scan.props.onScan(value), false);
   for (const value of ['', 'OTHER', 'KOVIA:LOC:SLOT:123', 'SP01-incorrect-id']) assert.equal(scan.props.onScan(value), false);
   assert.equal(values.lines[0].receivedQty, 5, 'pending scans must not change actual quantity');
   const remaining = tree.find(node => node.type === 'Text' && Array.isArray(node.props.children) && node.props.children[0] === 'Còn được nhận: ');
@@ -896,4 +897,127 @@ test('separate field labels preserve input accessibility and leave other fields 
   assert.equal(hidden.some(node => node.type === 'Text'), false);
   assert.equal(hidden.find(node => node.type === 'TextInput').props.accessibilityLabel, 'Số lượng thực nhận');
   assert.equal('hideLabel' in hidden.find(node => node.type === 'TextInput').props, false);
+});
+
+
+function receiptScanFixture({ remaining = 2, received = 0, factor = 1 } = {}) {
+  const runtime = hooks(); const jsx = (type, props) => ({ type, props });
+  const values = { receivedQty: received, rejectedQty: 0, damagedQty: 0, enteredUnitId: factor === 1 ? 'base' : 'package' };
+  const form = { control: {}, getValues: () => values, setValue: (name, value) => { values[name.split('.').at(-1)] = value; } };
+  const { ReceiptLineFields } = load('src/features/receiving/components/receipt-workspace/receipt-line-fields.tsx', {
+    '../../receiving': load('src/features/receiving/receiving.ts', {
+      '@/config/permission-codes': {}, '@/features/warehouse-access/warehouse-access': {}, '@/lib/warehouse-command': {},
+    }),
+    react: runtime.react, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+    'react-hook-form': { Controller: 'Controller', useWatch: ({ name }) => values[name.split('.').at(-1)] },
+    'react-native': { View: 'View', Text: 'Text', Pressable: 'Pressable', Alert: { alert() {} }, StyleSheet: { create: value => value } },
+    '@/components/ui/button': { Button: 'Button' }, '@/components/ui/text-field': { TextField: 'TextField' },
+    '@/constants/theme': { FontFamily: {}, Radius: {} },
+    '@/features/scanner/components/scan-code-button': { ScanCodeButton: 'ScanCodeButton' },
+    '@/hooks/use-theme': { useTheme: () => ({}) },
+  });
+  const props = { form, index: 0, correction: false, legacy: false, busy: false, onRemove() {},
+    item: { productId: '12345678-1234-1234-1234-123456789abc', inboundRequestItemId: 'line', barcodeValue: 'BARCODE',
+      productSKU: 'SP01', productName: 'Product', baseUnitId: 'base', enteredUnitId: 'package',
+      baseUnitName: 'Cái', enteredUnitName: 'Thùng', conversionFactorSnapshot: factor,
+      remainingQuantity: remaining, isLotTracked: false } };
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
+  const scan = () => nodes(runtime.render(() => ReceiptLineFields(props))).find(node => node.type === 'ScanCodeButton').props;
+  return { values, scan };
+}
+
+test('receiving stops after two scans, rejects late scans, and waits for explicit quantity confirmation', () => {
+  const fixture = receiptScanFixture();
+  const first = fixture.scan(); first.onOpen();
+  assert.equal(first.onScan('WRONG'), false);
+  assert.equal(first.onScan('SP01'), true);
+  assert.equal(first.stopAfterScan(), false);
+  assert.equal(first.onScan('barcode'), true);
+  assert.equal(first.stopAfterScan(), true);
+  assert.equal(first.onScan('SP01'), false, 'late callback cannot increment beyond remaining entitlement');
+  assert.equal(fixture.values.receivedQty, 0);
+  const completed = fixture.scan();
+  assert.match(completed.status, /Đã quét đủ 2 Cái/);
+  assert.equal(completed.confirm.disabled, false);
+  completed.confirm.onPress();
+  assert.equal(fixture.values.receivedQty, 2);
+  assert.equal(fixture.scan().disabled, true);
+});
+
+test('receiving scan limit includes existing entered quantity and package conversion', () => {
+  for (const options of [{ remaining: 2, received: 1 }, { remaining: 24, received: 1, factor: 12 }]) {
+    const fixture = receiptScanFixture(options);
+    const scan = fixture.scan(); scan.onOpen();
+    assert.equal(scan.onScan('SP01'), true);
+    assert.equal(scan.stopAfterScan(), true);
+    assert.equal(scan.onScan('SP01'), false);
+    assert.equal(fixture.values.receivedQty, 1);
+    fixture.scan().confirm.onPress();
+    assert.equal(fixture.values.receivedQty, 2);
+  }
+});
+
+test('receipt scans cannot consume a fractional remainder as a whole package', () => {
+  const fixture = receiptScanFixture({ remaining: 25, factor: 12 });
+  const scan = fixture.scan(); scan.onOpen();
+  assert.equal(scan.onScan('SP01'), true);
+  assert.equal(scan.onScan('SP01'), true);
+  assert.equal(scan.stopAfterScan(), true);
+  assert.equal(scan.onScan('SP01'), false);
+  fixture.scan().confirm.onPress();
+  assert.equal(fixture.values.receivedQty, 2);
+  assert.equal(fixture.scan().disabled, true);
+});
+
+test('continuous scanner releases capture at its stop predicate without confirming or closing the session', async () => {
+  const runtime = hooks(); const jsx = (type, props) => ({ type, props });
+  let count = 0; let confirmations = 0;
+  const { ScanCodeButton } = load('src/features/scanner/components/scan-code-button.tsx', {
+    react: runtime.react, 'react/jsx-runtime': { jsx, jsxs: jsx },
+    'react-native': { Modal: 'Modal', View: 'View', Text: 'Text', Pressable: 'Pressable', StyleSheet: { create: value => value } },
+    'lucide-react-native': { ScanLine: 'ScanLine' }, '@/components/ui/button': { Button: 'Button' },
+    '@/constants/theme': { FontFamily: {}, Radius: {} }, '@/hooks/use-theme': { useTheme: () => ({}) },
+    '../screens/scanner-screen': { ScannerScreen: 'ScannerScreen' },
+  });
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
+  const render = () => nodes(runtime.render(() => ScanCodeButton({ label: 'Quét', title: 'Quét', continuous: true,
+    stopAfterScan: () => count === 2, onScan: code => { if (code !== 'SP01') return false; count++; return true; },
+    confirm: { label: 'Xác nhận', onPress: () => { confirmations++; } } })));
+  render().find(node => node.type === 'Button').props.onPress();
+  const scan = render().find(node => node.type === 'ScannerScreen').props;
+  await scan.onScan('WRONG'); assert.equal(render().find(node => node.type === 'ScannerScreen').props.scanStopped, false);
+  await scan.onScan('SP01'); await scan.onScan('SP01');
+  assert.equal(render().find(node => node.type === 'ScannerScreen').props.scanStopped, true);
+  assert.equal(await scan.onScan('SP01'), false); assert.equal(count, 2); assert.equal(confirmations, 0);
+  render().find(node => node.type === 'ScannerScreen').props.confirm.onPress();
+  assert.equal(confirmations, 1); assert.equal(render().some(node => node.type === 'ScannerScreen'), false);
+  render().find(node => node.type === 'Button').props.onPress();
+  assert.equal(render().find(node => node.type === 'ScannerScreen').props.scanStopped, false);
+});
+
+test('completed scanner unmounts the camera and manual entry while retaining confirmation', () => {
+  const runtime = hooks(); const jsx = (type, props) => ({ type, props });
+  const { ScannerScreen } = load('src/features/scanner/screens/scanner-screen.tsx', {
+    react: runtime.react, 'react/jsx-runtime': { jsx, jsxs: jsx },
+    'react-native': { View: 'View', Text: 'Text', Pressable: 'Pressable', ScrollView: 'ScrollView', KeyboardAvoidingView: 'KeyboardAvoidingView', StyleSheet: { create: value => value } },
+    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+    'expo-camera': { useCameraPermissions: () => [{ granted: true }, () => {}] }, 'expo-router': { useIsFocused: () => true },
+    'react-hook-form': { useForm: () => ({ reset() {} }) }, '@hookform/resolvers/zod': { zodResolver: () => {} },
+    'lucide-react-native': { CameraOff: 'CameraOff', Check: 'Check', Volume2: 'Volume2', X: 'X' },
+    '@/components/ui/button': { Button: 'Button' }, '@/components/ui/empty-state': { EmptyState: 'EmptyState' },
+    '@/components/ui/loading-state': { LoadingState: 'LoadingState' }, '@/constants/theme': { FontFamily: {} },
+    '@/hooks/use-theme': { useTheme: () => ({}) }, '@/providers/scan-feedback-provider': { useScanFeedback: () => () => {} },
+    '../components/manual-code-entry': { ManualCodeEntry: 'ManualCodeEntry' }, '../components/scan-status': { ScanStatus: 'ScanStatus' },
+    '../components/scanner-camera': { ScannerCamera: 'ScannerCamera' },
+    '../hooks/use-scan-guard': { useScanGuard: () => ({ handleCode() {}, isProcessing: false, lastScan: null }) },
+    '../scanner.schema': { manualCodeSchema: {} },
+  });
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
+  const render = scanStopped => nodes(runtime.render(() => ScannerScreen({ title: 'Quét', onScan() {}, onClose() {}, scanStopped,
+    confirm: { label: 'Xác nhận', onPress() {} } })));
+  assert.ok(render(false).some(node => node.type === 'ScannerCamera'));
+  const tree = render(true);
+  assert.equal(tree.some(node => node.type === 'ScannerCamera' || node.type === 'ManualCodeEntry'), false);
+  assert.ok(tree.some(node => node.type === 'EmptyState' && node.props.title === 'Đã đủ số lượng quét'));
+  assert.ok(tree.some(node => node.type === 'Button' && node.props.label === 'Xác nhận'));
 });
