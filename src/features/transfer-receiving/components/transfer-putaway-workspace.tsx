@@ -52,7 +52,7 @@ function AllocationCard({ state, index, onQuantityFocus }: { readonly state: Sta
     <Text style={[styles.text, { color: theme.textSecondary }]}>Lô {row.lotNumber ?? 'không có'} · Còn được cất {row.remainingQuantity} {row.baseUnitName}</Text>
     {!line.slotCodeUnreadable && <ScanCodeButton label="Quét mã vị trí" title={`Quét vị trí cất ${row.sku}`}
       renderIcon={color => <ScanLine size={22} color={color} />} disabled={state.locked || !line.destination}
-      onOpen={() => { cameraSession.current++; pendingFocus.current = false; setQuantityKeyboard(false); setCameraOpen(true); }}
+      onOpen={() => { state.changeScan(index, ''); cameraSession.current++; pendingFocus.current = false; setQuantityKeyboard(false); setCameraOpen(true); }}
       onClose={() => { cameraSession.current++; setCameraOpen(false); }}
       onScan={async value => {
         const session = cameraSession.current;

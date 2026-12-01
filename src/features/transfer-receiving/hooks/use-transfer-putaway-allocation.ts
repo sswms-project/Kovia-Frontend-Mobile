@@ -129,6 +129,8 @@ export function useTransferPutawayAllocation(state: ReturnType<typeof useTransfe
     scanSlot: async (index: number, value: string) => {
       if (locked || !snapshot) return false;
       const line = form.getValues(`lines.${index}`); if (!line?.destination || line.slotCodeUnreadable) return false;
+      // A new attempt invalidates the old proof even when lookup fails or is still pending.
+      resetRowScan(index);
       const epoch = generation.current;
       const request = (scanRequests.current[index] ?? 0) + 1;
       scanRequests.current[index] = request;
@@ -137,6 +139,7 @@ export function useTransferPutawayAllocation(state: ReturnType<typeof useTransfe
         assertCurrent();
         const resolved = await transferReceivingApi.resolveSlot(state.data!.document.destinationWarehouseId, value);
         if (!current()) return false;
+        if (!resolved) throw new Error('Không tìm thấy vị trí. Hãy quét mã kệ hoặc ô cất hàng, không phải mã sản phẩm.');
         if (resolved?.id !== line.destination.id) throw new Error('Mã không khớp vị trí đã chọn.');
         assertCurrent();
         const key = `${index}:${line.destination.id}`;

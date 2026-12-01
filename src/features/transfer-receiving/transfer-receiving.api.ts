@@ -16,7 +16,11 @@ export const transferReceivingApi = {
     const value = code.trim();
     if (!value || value.length > 100) throw new Error('Mã vị trí phải có từ 1 đến 100 ký tự.');
     const result = unwrap(await api.get<ApiResponse<unknown>>('/transfers/receivable-slot', { params: { warehouseId, code: value } }));
-    return result === null ? null : transferExecutionSlotsSchema.element.parse(result);
+    // The API omits data for a successful lookup with no matching position.
+    if (result == null) return null;
+    const parsed = transferExecutionSlotsSchema.element.safeParse(result);
+    if (!parsed.success) throw new Error('Không thể đọc thông tin vị trí. Vui lòng thử lại.');
+    return parsed.data;
   },
   suggestions: async (transferId: string, shipmentId: string, signal?: AbortSignal) => {
     id.parse(transferId); id.parse(shipmentId);

@@ -459,12 +459,16 @@ test('allocation edits retain unaffected proofs and removing rows remaps proofs 
   h.resolveWith(() => new Promise(done => { resolve = done; }));
   const pending = h.render().scanSlot(1, 'A2');
   h.render().remove(0);
-  assert.equal(h.render().scans[`0:${h.fixture.second}`].slot, 'A2');
-  assert.equal(h.render().texts[0], 'A2');
+  // The rescan revoked this row before the async lookup; moving it cannot revive that proof.
+  assert.equal(h.render().scans[`0:${h.fixture.second}`], undefined);
+  assert.equal(h.render().texts[0], undefined);
   assert.equal(h.render().form.getValues('lines.0.destination.id'), h.fixture.second);
   resolve(h.fixture.form.lines[1].destination); assert.equal(await pending, false);
   assert.equal(h.render().scans[`1:${h.fixture.second}`], undefined);
-  h.render().remove(1); assert.equal(h.render().scans[`0:${h.fixture.second}`].slot, 'A2');
+  h.render().remove(1); assert.equal(h.render().scans[`0:${h.fixture.second}`], undefined);
+  h.resolveWith(async () => h.fixture.form.lines[1].destination);
+  await h.render().scanSlot(0, 'A2');
+  assert.equal(h.render().scans[`0:${h.fixture.second}`].slot, 'A2');
 });
 
 test('pick confirmation describes the immutable target source rather than the source selected when opening', () => {
@@ -741,7 +745,7 @@ test('transfer allocation focuses its quantity only after an accepted camera sca
     const state = { values: [{ lineId: 'A', lotId: null, destination: { id: 'slot' } }], fields: { fields: [{ id: 'allocation-A' }] },
       sheet: { rows: [{ lineId: 'A', lotId: null, sku: 'SKU', productName: 'Hàng A', baseUnitName: 'Cái' }], receipt: { lines: [] } },
       scans: {}, texts: {}, form: { control: {} }, execution: { mutation: {}, target: null }, suggestions: {}, picker: null,
-      locked: false, scanSlot: async () => accepted };
+      locked: false, changeScan: () => {}, scanSlot: async () => accepted };
     const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node && typeof node === 'object' ? [node, ...nodes(node.props?.children)] : [];
     const workspace = nodes(runtime.render(() => TransferPutawayWorkspace({ state, warehouseId: 'warehouse', code: 'PDC' })));
     const list = workspace.find(node => node.type === 'FlatList');
@@ -770,4 +774,31 @@ test('rescanning a restored picking row preserves its entered quantity instead o
   assert.equal(f.render().scanSource('A04'), true);
   assert.equal(f.render().scanProduct('BAR-A'), true);
   assert.equal(f.form.values.pickedQuantity, 10);
+});
+
+
+test('wrong slot rescans revoke only their allocation proof and block review until corrected', async () => {
+  const h = allocationHook(); h.render().open();
+  await h.render().scanSlot(0, 'A1'); await h.render().scanSlot(1, 'A2');
+  assert.equal(await h.render().scanSlot(1, 'PRODUCT-BARCODE'), false);
+  assert.match(h.render().error, /Không tìm thấy vị trí/);
+  assert.equal(h.render().scans[`1:${h.fixture.second}`], undefined);
+  assert.equal(h.render().scans[`0:${h.fixture.first}`].slot, 'A1');
+  await h.render().review(); assert.equal(h.prepared.length, 0);
+  await h.render().scanSlot(1, 'A2'); await h.render().review(); assert.equal(h.prepared.length, 1);
+});
+
+test('pending, wrong-destination and failed lookup rescans cannot reuse previous slot proof', async () => {
+  for (const failure of ['wrong-destination', 'network']) {
+    const h = allocationHook(); h.render().open();
+    await h.render().scanSlot(0, 'A1'); await h.render().scanSlot(1, 'A2');
+    let resolve, reject;
+    h.resolveWith(() => new Promise((yes, no) => { resolve = yes; reject = no; }));
+    const pending = h.render().scanSlot(1, 'WRONG');
+    await h.render().review(); assert.equal(h.prepared.length, 0);
+    if (failure === 'network') reject(new Error('Mất kết nối')); else resolve(h.fixture.form.lines[0].destination);
+    assert.equal(await pending, false);
+    await h.render().review(); assert.equal(h.prepared.length, 0);
+    assert.equal(h.render().scans[`0:${h.fixture.first}`].slot, 'A1');
+  }
 });
