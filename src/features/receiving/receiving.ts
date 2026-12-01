@@ -28,18 +28,51 @@ function precisionMatches(value: number, precision: number) {
   const scaled = value * 10 ** precision;
   return Number.isSafeInteger(Math.round(scaled)) && Math.abs(scaled - Math.round(scaled)) < 1e-7;
 }
+// Convert only exactly representable entered quantities to the database's two-decimal base scale.
+function receiptBaseCents(quantity: number, factor: number, precision: number, basePrecision: number): bigint | null {
+  function scaled(value: number, digits: number) {
+    if (!Number.isFinite(value) || value < 0 || value >= 1e16 || !Number.isInteger(digits) || digits < 0 || digits > 6) return null;
+    const fixed = value.toFixed(digits);
+    return Number(fixed) === value ? BigInt(fixed.replace('.', '')) : null;
+  }
+  const entered = scaled(quantity, precision);
+  const conversion = scaled(factor, 6);
+  if (entered === null || conversion === null || conversion <= 0n || !Number.isInteger(basePrecision) || basePrecision < 0 || basePrecision > 6) return null;
+  const denominator = 10n ** BigInt(precision + 4);
+  if (entered * conversion % denominator !== 0n) return null;
+  const cents = entered * conversion / denominator;
+  return cents <= BigInt(Number.MAX_SAFE_INTEGER) && cents % (10n ** BigInt(2 - Math.min(2, basePrecision))) === 0n ? cents : null;
+}
+
 export function getFullReceiptQuantity(line: ReceivingTask['lines'][number], unitId: string) {
   const isBaseUnit = unitId === line.baseUnitId;
   if (!isBaseUnit && unitId !== line.enteredUnitId) return null;
   const factor = isBaseUnit ? 1 : line.conversionFactorSnapshot;
   const precision = isBaseUnit ? line.baseUnitQuantityPrecision : line.enteredUnitQuantityPrecision;
+  if (!Number.isFinite(factor) || factor <= 0 || !Number.isInteger(precision) || precision < 0 || precision > 6) return null;
   const quantity = Number((line.remainingQuantity / factor).toFixed(precision));
-  const baseQuantity = quantity * factor;
-  return quantity > 0 && baseQuantity <= line.remainingQuantity &&
-    Math.abs(baseQuantity - line.remainingQuantity) < 1e-7 &&
-    precisionMatches(baseQuantity, line.baseUnitQuantityPrecision) && precisionMatches(baseQuantity, 2)
-    ? quantity : null;
+  const cents = receiptBaseCents(quantity, factor, precision, line.baseUnitQuantityPrecision);
+  const remaining = receiptBaseCents(line.remainingQuantity, 1, 2, line.baseUnitQuantityPrecision);
+  return quantity > 0 && cents !== null && cents === remaining ? quantity : null;
 }
+/** Whole scan units still available after quantities already entered, using the six-decimal conversion contract. */
+export function getReceiptScanAllowance(remainingQuantity: number, factor: number | undefined, enteredQuantity: number) {
+  function scaled(value: number | undefined) {
+    if (value === undefined || !Number.isFinite(value) || value < 0 || value >= 1e16) return null;
+    const fixed = value.toFixed(6);
+    return Number(fixed) === value ? BigInt(fixed.replace('.', '')) : null;
+  }
+  const remaining = scaled(remainingQuantity);
+  const conversion = scaled(factor);
+  const entered = scaled(enteredQuantity);
+  if (remaining === null || conversion === null || conversion <= 0n || entered === null) return null;
+  const scale = 1_000_000n;
+  const available = remaining * scale - entered * conversion;
+  if (available <= 0n) return 0;
+  const count = available / (conversion * scale);
+  return count <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(count) : null;
+}
+
 export function assertReceiptQuantities(values: ReceiptForm, task: ReceivingTask) {
   for (const line of values.lines) {
     const original = task.lines.find(candidate => candidate.inboundRequestItemId === line.inboundRequestItemId);
@@ -48,13 +81,13 @@ export function assertReceiptQuantities(values: ReceiptForm, task: ReceivingTask
     if (!base && line.enteredUnitId !== original.enteredUnitId) throw new Error('Đơn vị nhận không hợp lệ.');
     const factor = base ? 1 : original.conversionFactorSnapshot;
     const precision = base ? original.baseUnitQuantityPrecision : original.enteredUnitQuantityPrecision;
-    if (!precisionMatches(line.receivedQty, precision) || !precisionMatches(line.damagedQty, precision) ||
-      !precisionMatches(line.rejectedQty, precision) || !precisionMatches(line.rejectedQty * factor, original.baseUnitQuantityPrecision) || !precisionMatches(line.rejectedQty * factor, 2) ||
-      !precisionMatches(line.receivedQty * factor, original.baseUnitQuantityPrecision) ||
-      !precisionMatches(line.damagedQty * factor, original.baseUnitQuantityPrecision) ||
-      !precisionMatches(line.receivedQty * factor, 2) || !precisionMatches(line.damagedQty * factor, 2))
+    const received = receiptBaseCents(line.receivedQty, factor, precision, original.baseUnitQuantityPrecision);
+    const damaged = receiptBaseCents(line.damagedQty, factor, precision, original.baseUnitQuantityPrecision);
+    const rejected = receiptBaseCents(line.rejectedQty, factor, precision, original.baseUnitQuantityPrecision);
+    const remaining = receiptBaseCents(original.remainingQuantity, 1, 2, original.baseUnitQuantityPrecision);
+    if (received === null || damaged === null || rejected === null || remaining === null)
       throw new Error('Đơn vị hoặc quy đổi đóng gói chưa hợp lệ. Vui lòng kiểm tra số lượng theo đơn vị cơ sở.');
-    if (line.receivedQty * factor > original.remainingQuantity) throw new Error('Số lượng nhận vượt phần còn được nhận. Vui lòng tải lại yêu cầu.');
+    if (received > remaining) throw new Error('Số lượng nhận vượt phần còn được nhận. Vui lòng tải lại yêu cầu.');
     if (original.isLotTracked && !line.lotNumber) throw new Error('Vui lòng nhập số lô cho sản phẩm quản lý theo lô.');
     if (!original.isLotTracked && (line.lotNumber || line.manufacturedDate || line.expiryDate))
       throw new Error('Sản phẩm quản lý theo số lượng không nhận thông tin lô.');

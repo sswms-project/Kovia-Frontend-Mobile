@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useCameraPermissions } from 'expo-camera';
 import { useIsFocused } from 'expo-router';
-import { CameraOff, Volume2, X } from 'lucide-react-native';
+import { CameraOff, Check, Volume2, X } from 'lucide-react-native';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import {
@@ -41,12 +41,13 @@ interface ScannerScreenProps {
   /** Live progress line for continuous scanning, e.g. a running count. */
   readonly status?: string;
   readonly showScannedCode?: boolean;
+  readonly scanStopped?: boolean;
   /** Primary action that finishes a continuous scan session, e.g. applying the counted quantity. */
   readonly confirm?: { readonly label: string; readonly disabled?: boolean; readonly onPress: () => void };
 }
 
 /** Shared scanner for inbound, outbound and stocktake flows. The owning feature supplies `onScan`. */
-export function ScannerScreen({ title, locationHint, onScan, onClose, repeatGuardMs, onCameraFailure, status, showScannedCode = true, confirm }: ScannerScreenProps) {
+export function ScannerScreen({ title, locationHint, onScan, onClose, repeatGuardMs, onCameraFailure, status, showScannedCode = true, scanStopped = false, confirm }: ScannerScreenProps) {
   const theme = useTheme();
   const playFeedback = useScanFeedback();
   const isFocused = useIsFocused();
@@ -66,11 +67,14 @@ export function ScannerScreen({ title, locationHint, onScan, onClose, repeatGuar
   const isManualVisible = isManualOpen || cameraFailed || (permission !== null && !isCameraGranted);
 
   async function handleManualSubmit(values: ManualCodeFormValues) {
+    if (scanStopped) return;
     await handleCode(values.code, { isManual: true });
     manualForm.reset();
   }
 
   function renderBody() {
+    if (scanStopped) return <EmptyState icon={Check} title="Đã đủ số lượng quét"
+      description="Camera đã dừng. Kiểm tra số lượng và bấm xác nhận để cập nhật vào phiếu." />;
     if (cameraFailed) return <EmptyState icon={CameraOff} title="Không thể sử dụng camera"
       description="Vui lòng nhập mã thủ công bên dưới." />;
     if (permission === null) return <LoadingState message="Đang kiểm tra quyền camera…" />;
@@ -140,7 +144,7 @@ export function ScannerScreen({ title, locationHint, onScan, onClose, repeatGuar
           {status ? <Text accessibilityLiveRegion="polite" style={[styles.status, { color: theme.text }]}>{status}</Text> : null}
           <ScanStatus isProcessing={isProcessing} lastScan={lastScan} showCode={showScannedCode} />
           {confirm ? <Button label={confirm.label} disabled={confirm.disabled || isProcessing} onPress={confirm.onPress} /> : null}
-          {isManualVisible ? (
+          {scanStopped ? null : isManualVisible ? (
             <ManualCodeEntry
               form={manualForm}
               onSubmit={(values) => void handleManualSubmit(values)}

@@ -1,7 +1,10 @@
+import type { AxiosRequestConfig } from 'axios';
 import { api, unwrap, type ApiResponse } from '@/lib/api';
 import { nonEmptyDotNetGuidSchema } from '@/lib/dotnet-guid.schema';
 
 import { documentImportSchema, type PickedDocument, type ReviewForm } from './inbound-document-import.schema';
+
+function guarded(assertCurrentContext: () => void): AxiosRequestConfig & { assertCurrentContext: () => void } { return { assertCurrentContext }; }
 
 const guid = nonEmptyDotNetGuidSchema('Mã chứng từ không hợp lệ.');
 const BASE = '/inbound-document-imports';
@@ -13,6 +16,7 @@ export interface StartImportInput { readonly document: PickedDocument; readonly 
 export function toReviewBody(importId: string, inboundRequestId: string, form: ReviewForm) {
   return {
     id: importId, inboundRequestId, acknowledgeWarehouseMismatch: form.acknowledgeWarehouseMismatch,
+    header: Object.fromEntries(Object.entries(form.header).map(([key, value]) => [key, value.trim() || null])),
     lines: form.lines.map(line => ({
       sourceLineNumber: line.sourceLineNumber, inboundRequestItemId: line.inboundRequestItemId,
       confirmedQuantity: Number(line.confirmedQuantity), damagedQuantity: Number(line.damagedQuantity || 0),
@@ -25,7 +29,7 @@ export function toReviewBody(importId: string, inboundRequestId: string, form: R
 }
 
 export const inboundDocumentImportApi = {
-  start: async ({ document, inboundRequestId, warehouseId }: StartImportInput) => {
+  start: async ({ document, inboundRequestId, warehouseId }: StartImportInput, assertCurrentContext: () => void) => {
     guid.parse(inboundRequestId);
     guid.parse(warehouseId);
     const data = new FormData();
@@ -33,19 +37,19 @@ export const inboundDocumentImportApi = {
     data.append('WarehouseId', warehouseId);
     data.append('File', document.file ?? ({ uri: document.uri, type: document.mimeType, name: document.fileName } as unknown as Blob));
     const response = await api.post<ApiResponse<unknown>>(BASE, data,
-      { headers: { 'Content-Type': 'multipart/form-data' }, timeout: OCR_TIMEOUT_MS });
+      { ...guarded(assertCurrentContext), headers: { 'Content-Type': 'multipart/form-data' }, timeout: OCR_TIMEOUT_MS });
     return guid.parse(unwrap(response));
   },
   get: async (importId: string, signal?: AbortSignal) => {
     guid.parse(importId);
     return documentImportSchema.parse(unwrap(await api.get<ApiResponse<unknown>>(`${BASE}/${importId}`, { signal })));
   },
-  review: async (importId: string, inboundRequestId: string, form: ReviewForm) => {
+  review: async (importId: string, inboundRequestId: string, form: ReviewForm, assertCurrentContext: () => void) => {
     guid.parse(importId);
-    await api.put<ApiResponse<unknown>>(`${BASE}/${importId}/review`, toReviewBody(importId, inboundRequestId, form));
+    await api.put<ApiResponse<unknown>>(`${BASE}/${importId}/review`, toReviewBody(importId, inboundRequestId, form), guarded(assertCurrentContext));
   },
-  createDraftReceipt: async (importId: string) => {
+  createDraftReceipt: async (importId: string, assertCurrentContext: () => void) => {
     guid.parse(importId);
-    return guid.parse(unwrap(await api.post<ApiResponse<unknown>>(`${BASE}/${importId}/draft-receipt`)));
+    return guid.parse(unwrap(await api.post<ApiResponse<unknown>>(`${BASE}/${importId}/draft-receipt`, {}, guarded(assertCurrentContext))));
   },
 };

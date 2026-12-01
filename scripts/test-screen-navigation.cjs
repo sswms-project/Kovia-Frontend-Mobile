@@ -93,6 +93,15 @@ test('task completion selects Tasks and incomplete navigation state requires rou
   assert.equal(navigationLogic.homeNavigationState({ routes: [] }, 'tasks'), null);
 });
 
+test('Home rejects partial nested navigators instead of issuing an incomplete RESET', () => {
+  const partial = navigationTree();
+  partial.routes[0].state.routes[1].state = { stale: true, routes: [{ name: 'index' }] };
+  assert.equal(navigationLogic.homeNavigationState(partial), null);
+  const stale = navigationTree();
+  stale.routes[0].state.stale = true;
+  assert.equal(navigationLogic.homeNavigationState(stale), null);
+});
+
 function boundaryFixture({ canGoBack = false, missingOwner = false, deepLink = false } = {}) {
   const runtime = hooks(); const alerts = []; const errors = []; const actions = []; const queued = [];
   const session = { signedIn: true }; const selection = { identity: 'user', warehouseId: 'warehouse', revision: 1, signature: 'scope' };
@@ -549,7 +558,8 @@ function relocationFixture() {
     '@/features/warehouse-access/hooks/use-warehouse-access': { useWarehouseAccess: () => ({ ready: true, selection, profile: { data: profile } }) },
     '@/features/warehouse-access/warehouse-access': {}, '@/features/warehouse-access/warehouse-access.store': {},
     '@/lib/api-error': { getApiErrorKind: () => 'unknown' }, '@/lib/dotnet-guid.schema': { nonEmptyDotNetGuidSchema: () => ({ safeParse: () => ({ success: true }) }) },
-    '@/lib/warehouse-command': {}, '../relocation': {}, '../relocation.api': {}, '../relocation.schema': {},
+    '@/lib/warehouse-command': {}, '@/features/warehouse-task/warehouse-task.schema': {},
+    '../relocation': {}, '../relocation.api': {}, '../relocation.schema': {},
   });
   const render = () => runtime.render(() => useRelocation('inbound'));
   render().openLine(line);
@@ -653,7 +663,9 @@ function notificationRealtimeFixture(startFailures = 0, transfer) {
     react: runtime.react, 'react-native': { AppState: app },
     '@microsoft/signalr': { HubConnectionBuilder, LogLevel: { None: 0 } },
     '@tanstack/react-query': { useQueryClient: () => client },
-    '@/features/auth/auth.store': { useAuth: { getState: () => ({ signedIn: true }) } },
+    '@/features/auth/auth.store': { useAuth: Object.assign(selector => selector({ loginSessionId: 'session' }), {
+      getState: () => ({ signedIn: true, loginSessionId: 'session' }),
+    }) },
     '@/features/warehouse-access/warehouse-access': { profileQueryKey: ['profile'] },
     '@/lib/api': { API_BASE_URL: 'https://example.invalid/api' },
     '@/lib/token-storage': { tokenStorage: { get: async () => ({ accessToken: 'fixture-token' }) } },

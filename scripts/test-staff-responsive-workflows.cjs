@@ -748,7 +748,7 @@ test('transfer allocation focuses its quantity only after an accepted camera sca
     const card = nodes(list.props.renderItem({ item: { key: 'A', indices: [0] } })).find(node => typeof node.type === 'function');
     activeRuntime = hooks();
     const render = () => nodes(activeRuntime.render(() => card.type(card.props)));
-    let tree = render();
+    render();
     const quantity = () => render().find(node => node.type === 'Controller').props.render({ field: { value: '2' }, fieldState: {} }).props;
     quantity().inputRef.current = { focus: () => focused++, blur() {} };
     const camera = () => render().find(node => node.type === 'ScanCodeButton' && node.props.label === 'Quét mã vị trí').props;

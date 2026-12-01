@@ -422,3 +422,34 @@ test('batch putaway command accepts entered-unit rows and rejects mixed quantity
   assert.equal(schema.putAwayCommandSchema.safeParse({ ...body, lines: [{ ...body.lines[0], quantity: 5 }] }).success, false);
   assert.equal(schema.putAwayCommandSchema.safeParse({ ...body, lines: [body.lines[0], body.lines[0]] }).success, false);
 });
+
+
+test('decimal packaging accepts exact 0.1 times 3 without accepting a real overage', () => {
+  const packagingId = '99999999-9999-9999-9999-999999999999';
+  const original = { ...task().lines[0], remainingQuantity: 0.3, enteredUnitId: packagingId,
+    conversionFactorSnapshot: 3, enteredUnitQuantityPrecision: 2, baseUnitQuantityPrecision: 2 };
+  assert.equal(logic.getFullReceiptQuantity(original, packagingId), 0.1);
+  const value = { ...form(), lines: [{ ...line(), enteredUnitId: packagingId, receivedQty: 0.1 }] };
+  logic.assertReceiptQuantities(value, task({ lines: [original] }));
+  for (const receivedQty of [0.11, 0.101, NaN, Infinity, -1]) {
+    assert.throws(() => logic.assertReceiptQuantities({ ...value, lines: [{ ...value.lines[0], receivedQty }] }, task({ lines: [original] })));
+  }
+  assert.equal(logic.getFullReceiptQuantity({ ...original, remainingQuantity: 0.31 }, packagingId), null);
+  for (const conversionFactorSnapshot of [0, -1, Infinity, NaN]) {
+    assert.equal(logic.getFullReceiptQuantity({ ...original, conversionFactorSnapshot }, packagingId), null);
+  }
+});
+
+
+test('receipt scan allowance subtracts entered quantities and floors whole package scans exactly', () => {
+  for (const [remaining, factor, entered, expected] of [
+    [2, 1, 0, 2], [2, 1, 1, 1], [2, 1, 2, 0], [2, 1, 3, 0],
+    [24, 12, 1, 1], [25, 12, 0, 2], [0.3, 0.1, 0, 3],
+    [0.3, 0.1, 1, 2], [0.299999, 0.1, 0, 2], [0.5, 1, 0, 0],
+  ]) assert.equal(logic.getReceiptScanAllowance(remaining, factor, entered), expected);
+  for (const factor of [undefined, NaN, Infinity, 0, -1])
+    assert.equal(logic.getReceiptScanAllowance(2, factor, 0), null);
+  for (const entered of [NaN, Infinity, -1])
+    assert.equal(logic.getReceiptScanAllowance(2, 1, entered), null);
+  assert.equal(logic.getReceiptScanAllowance(2.0000001, 1, 0), null);
+});

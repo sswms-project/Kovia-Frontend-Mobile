@@ -45,7 +45,7 @@ export function ReceiptEditorModal({ state, receipt, locations, documents, refus
     (!hasRefused || correction || (refusal.acknowledged && refusal.files.length > 0));
   const taskLines = state.target?.task?.lines;
   const receiptLines: ReceiptEditorLine[] = receipt?.items.flatMap(item => item.inboundRequestItemId ? [{
-    inboundRequestItemId: item.inboundRequestItemId, productSKU: item.productSKU, productName: item.productName,
+    productId: item.productId, inboundRequestItemId: item.inboundRequestItemId, productSKU: item.productSKU, productName: item.productName,
     baseUnitId: item.baseUnitId, baseUnitName: item.baseUnitName, enteredUnitId: item.baseUnitId, enteredUnitName: item.baseUnitName,
     isLotTracked: !!item.lotId, remainingQuantity: item.orderedQuantity,
   }] : []) ?? [];
