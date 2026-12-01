@@ -23,6 +23,7 @@ export function useTransferPutawayAllocation(state: ReturnType<typeof useTransfe
   const [picker, setPicker] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmPlan, setConfirmPlan] = useState(false);
+  const [planNoticeFor, setPlanNoticeFor] = useState<string | null>(null);
   const [texts, setTexts] = useState<Record<number, string>>({});
   const [scans, setScans] = useState<Record<string, { slot: string; product: string }>>({});
   const generation = useRef(0);
@@ -58,6 +59,7 @@ export function useTransferPutawayAllocation(state: ReturnType<typeof useTransfe
   }
   function replacePlan() {
     if (locked || !sheet) return;
+    setPlanNoticeFor(null);
     const planned = buildTransferAllocations(sheet.rows).lines;
     const current = form.getValues('lines');
     const unchanged = current.length === planned.length && planned.every((line, index) => {
@@ -66,7 +68,7 @@ export function useTransferPutawayAllocation(state: ReturnType<typeof useTransfe
         Number(existing.quantity.replace(',', '.')) === Number(line.quantity) && !existing.slotCodeUnreadable &&
         !existing.reasonCode && !existing.note.trim();
     });
-    if (unchanged) return;
+    if (unchanged) { setPlanNoticeFor(JSON.stringify(current)); return; }
     setConfirmPlan(true);
   }
   function confirmReplacePlan() {
@@ -75,11 +77,13 @@ export function useTransferPutawayAllocation(state: ReturnType<typeof useTransfe
     setConfirmPlan(false);
   }
   return { pendingChange: state.realtime.changed, form, fields, values, sheet, execution, visible, stale, locked, picker, setPicker, error, texts, scans, suggestions,
+    planNotice: visible && !locked && planNoticeFor === JSON.stringify(values) ? 'Đã theo kế hoạch.' : null,
     confirmPlan, confirmReplacePlan, cancelReplacePlan: () => setConfirmPlan(false),
     open: () => {
       if (!sheet || !state.data?.receipt.version || !execution.allowed('PutAway')) return;
       try {
         setConfirmPlan(false);
+        setPlanNoticeFor(null);
         form.reset(buildTransferAllocations(sheet.rows)); resetScans(); setError(null);
         setSnapshot({ key: execution.key, version: state.data.receipt.version, planVersion: sheet.planVersion });
       } catch (failure) { setError(getApiErrorMessage(failure)); }
