@@ -1021,3 +1021,25 @@ test('completed scanner unmounts the camera and manual entry while retaining con
   assert.ok(tree.some(node => node.type === 'EmptyState' && node.props.title === 'Đã đủ số lượng quét'));
   assert.ok(tree.some(node => node.type === 'Button' && node.props.label === 'Xác nhận'));
 });
+
+
+test('single-code scanner stays open for rejected lookup and closes only for an accepted code', async () => {
+  const runtime = hooks(); const jsx = (type, props) => ({ type, props });
+  let accept = false, closed = 0;
+  const { ScanCodeButton } = load('src/features/scanner/components/scan-code-button.tsx', {
+    react: runtime.react, 'react/jsx-runtime': { jsx, jsxs: jsx },
+    'react-native': { Modal: 'Modal', View: 'View', Text: 'Text', Pressable: 'Pressable', StyleSheet: { create: value => value } },
+    'lucide-react-native': { ScanLine: 'ScanLine' }, '@/components/ui/button': { Button: 'Button' },
+    '@/constants/theme': { FontFamily: {}, Radius: {} }, '@/hooks/use-theme': { useTheme: () => ({}) },
+    '../screens/scanner-screen': { ScannerScreen: 'ScannerScreen' },
+  });
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
+  const render = () => nodes(runtime.render(() => ScanCodeButton({ label: 'Quét', title: 'Quét vị trí',
+    onScan: async () => accept, onClose: () => closed++ })));
+  render().find(node => node.type === 'Button').props.onPress();
+  assert.equal(await render().find(node => node.type === 'ScannerScreen').props.onScan('PRODUCT'), false);
+  assert.ok(render().some(node => node.type === 'ScannerScreen')); assert.equal(closed, 0);
+  accept = true;
+  assert.equal(await render().find(node => node.type === 'ScannerScreen').props.onScan('SLOT'), true);
+  assert.equal(render().some(node => node.type === 'ScannerScreen'), false); assert.equal(closed, 1);
+});

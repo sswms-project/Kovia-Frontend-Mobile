@@ -224,3 +224,16 @@ test('legacy pick report validates reason and sends no unsupported version or co
   assert.deepEqual(Object.keys(sent[0][1]).sort(),['reason','stockIssueRequestItemId']);
   assert.ok(sent[0][0].endsWith('/report-pick-issue'));
 });
+
+
+test('slot resolver accepts null or omitted data as not found and rejects malformed success without Zod internals', async () => {
+  let payload;
+  const local = loader({ '@/lib/api': { api: { get: async () => ({ data: { isSuccess: true, ...payload } }) }, unwrap: response => response.data.data },
+    '@/lib/transfer-client': { transferClientId: 'test' } });
+  const { transferReceivingApi } = local('src/features/transfer-receiving/transfer-receiving.api.ts');
+  for (payload of [{}, { data: null }]) assert.equal(await transferReceivingApi.resolveSlot(slotId, 'SKU'), null);
+  payload = { data: { wrong: true } };
+  await assert.rejects(() => transferReceivingApi.resolveSlot(slotId, 'CODE'), /Không thể đọc thông tin vị trí/);
+  payload = { data: { id: slotId, code: 'A1', path: 'Khu A / A1' } };
+  assert.deepEqual(await transferReceivingApi.resolveSlot(slotId, 'A1'), payload.data);
+});
