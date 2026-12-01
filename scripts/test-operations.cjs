@@ -70,11 +70,17 @@ test('command retry preserves UUID only for identical document/action/version/co
   for (const change of [{ id: lineId }, { action: 'Dispatch' }, { expectedVersion: 'Ag==' }, { quantity: 3 }])
     assert.notEqual(warehouseCommand(first, { ...body, ...change }).commandId, first.commandId);
 });
-test('write wrapper checks context before request, inside interceptor and after response', async () => {
+test('picking guards before dispatch while preserving acknowledged success after a context transition', async () => {
   let sent, checks = 0;
   const api = sourceLoader({ '@/lib/api': { api: { post: async (...args) => { sent = args; args[2].assertCurrentContext(); return { data: { data: null } }; } }, unwrap: response => response.data.data } })('src/features/stock-issue/stock-issue.api.ts').stockIssueApi;
   await api.pick(documentId, { expectedVersion: 'AQ==', commandId: randomUUID(), items: [values()] }, () => { checks++; });
-  assert.equal(checks, 3); assert.equal(sent[0], `/stock-issue-requests/${documentId}/picks`);
+  assert.equal(checks, 2); assert.equal(sent[0], `/stock-issue-requests/${documentId}/picks`);
+  let active = true;
+  const changed = sourceLoader({ '@/lib/api': { api: { post: async (_, body, config) => {
+    config.assertCurrentContext(); active = false; return { data: { data: 'committed' } };
+  } }, unwrap: response => response.data.data } })('src/features/stock-issue/stock-issue.api.ts').stockIssueApi;
+  assert.equal(await changed.pick(documentId, { expectedVersion: 'AQ==', commandId: randomUUID(), items: [values()] },
+    () => { if (!active) throw new Error('revoked after response'); }), 'committed');
   await assert.rejects(api.dispatch(documentId, { expectedVersion: 'AQ==', commandId: randomUUID(), pickDetailIds: [lineId] }, () => { throw new Error('revoked'); }), /revoked/);
 });
 test('notification context is account/tenant/status/permission bound without requiring selected warehouse', () => {

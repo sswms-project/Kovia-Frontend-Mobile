@@ -18,8 +18,9 @@ import type { PickForm, StockIssueItem } from '../stock-issue.schema';
 interface Props {
   readonly item: StockIssueItem; readonly sourcePath: string; readonly destinationPath: string; readonly form: UseFormReturn<PickForm>;
   readonly busy: boolean; readonly submitDisabled?: boolean; readonly notice: string | null; readonly onReview: () => void; readonly onClose: () => void;
+  readonly onSkip?: () => void; readonly onSummary?: () => void;
 }
-export function PickingEditor({ item, sourcePath, destinationPath, form, busy, submitDisabled = false, notice, onReview, onClose }: Props) {
+export function PickingEditor({ item, sourcePath, destinationPath, form, busy, submitDisabled = false, notice, onReview, onClose, onSkip, onSummary }: Props) {
   const theme = useTheme();
   const close = useModalExit(onClose);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -49,6 +50,8 @@ export function PickingEditor({ item, sourcePath, destinationPath, form, busy, s
         <Text style={[styles.text, { color: theme.textSecondary }]}>Đưa tới: {destinationPath}</Text>
       </View>
       <Text accessibilityLiveRegion="polite" style={[styles.emphasis, { color: theme.primary }]}>{stage}</Text>
+      {onSummary && <AlertBanner title="Đang gom tạm · chưa ghi nhận vào khu chờ xuất"
+        description="Gom xong các dòng rồi đưa cả lượt tới khu chờ xuất và xác nhận một lần." />}
       <ScanCodeButton continuous label={scan.ready && !scan.eachUnit ? 'Quét lại vị trí và mã hàng' : 'Quét vị trí và mã hàng'} title={stage} disabled={busy || !scan.source || scan.maximum <= 0}
         showScannedCode={false}
         closeAfterScan={() => !scan.eachUnit && !!form.getValues('scannedSlotCode') && !!form.getValues('scannedBarcode')}
@@ -56,7 +59,7 @@ export function PickingEditor({ item, sourcePath, destinationPath, form, busy, s
         status={`${item.sku} · ${stage} · Tối đa ${maximum}${scan.ready ? ` · Đã ghi nhận ${scan.quantityText} ${item.enteredUnitName}` : ''}${scan.error ? ` · ${scan.error}` : ''}`}
         onOpen={() => { if (scan.ready && !scan.eachUnit) scan.reset(); setCameraOpen(true); }} onClose={() => setCameraOpen(false)}
         onScan={scan.scan} confirm={scan.eachUnit ? { label: 'Kiểm tra số lượng', disabled: !scan.ready, onPress: () => {} } : undefined} />
-      <Text style={[styles.hint, { color: theme.textSecondary }]}>{scan.eachUnit ? `Giữ camera để quét đếm từng ${item.enteredUnitName}; bấm Kiểm tra số lượng khi xong.` : 'Quét vị trí rồi mã hàng. Camera tự đóng khi quét đủ để bạn kiểm tra số lượng.'}</Text>
+      <Text style={[styles.hint, { color: theme.textSecondary }]}>{scan.eachUnit ? `Giữ camera để quét đếm từng ${item.enteredUnitName}; bấm Kiểm tra số lượng khi xong.` : 'Quét vị trí rồi mã hàng. Camera tự đóng; số lượng đề xuất được điền theo phần còn được lấy. Kiểm tra và sửa theo thực tế.'}</Text>
       <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
         <View style={styles.option}><Text style={[styles.optionLabel, { color: theme.text }]}>Dùng máy quét, ẩn bàn phím</Text>
           <Switch accessibilityLabel="Dùng máy quét, ẩn bàn phím" value={scan.hardware} disabled={busy} onValueChange={scan.changeHardware} /></View>
@@ -96,8 +99,10 @@ export function PickingEditor({ item, sourcePath, destinationPath, form, busy, s
       {notice && <AlertBanner title={notice} />}
       <Button label="Quét lại từ đầu" variant="outline" disabled={busy} onPress={scan.reset} />
     </ScrollView>
-    <WorkActionBar hint="Chỉ xác nhận sau khi đã đưa hàng tới điểm chờ xuất. Lấy hàng chưa phải xuất kho.">
-      <Button label="Kiểm tra và xác nhận lượt lấy" disabled={submitDisabled || !scan.canReview} loading={busy} onPress={onReview} />
+    <WorkActionBar hint={onSummary ? 'Ghi nhận tạm để sang nguồn tiếp theo. Chưa chuyển tồn hoặc xác nhận xuất kho.' : 'Chỉ xác nhận sau khi đã đưa hàng tới điểm chờ xuất. Lấy hàng chưa phải xuất kho.'}>
+      <Button label={onSummary ? 'Ghi nhận tạm và tiếp tục' : 'Kiểm tra và xác nhận lượt lấy'} disabled={submitDisabled || !scan.canReview} loading={busy} onPress={onReview} />
+      {onSummary && <Button label="Xem lượt đã gom" variant="outline" disabled={busy} onPress={onSummary} />}
+      {onSkip && <Button label="Để lấy sau" variant="outline" disabled={busy} onPress={onSkip} />}
     </WorkActionBar>
   </KeyboardAvoidingView>;
 }

@@ -35,7 +35,8 @@ export const stockIssueApi = {
   pick: async (documentId: string, body: z.infer<typeof pickingCommandSchema>, assertCurrentContext: () => void) => {
     id.parse(documentId); assertCurrentContext();
     const result = unwrap(await api.post<ApiResponse<unknown>>(`/stock-issue-requests/${documentId}/picks`, pickingCommandSchema.parse(body), guarded(assertCurrentContext)));
-    assertCurrentContext(); return result;
+    // A successful commit must not become a failed command after a screen/scope transition.
+    return result;
   },
   dispatch: async (documentId: string, body: z.infer<typeof dispatchCommandSchema>, assertCurrentContext: () => void) => {
     id.parse(documentId); assertCurrentContext();
