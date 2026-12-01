@@ -55,6 +55,24 @@ export function getFullReceiptQuantity(line: ReceivingTask['lines'][number], uni
   const remaining = receiptBaseCents(line.remainingQuantity, 1, 2, line.baseUnitQuantityPrecision);
   return quantity > 0 && cents !== null && cents === remaining ? quantity : null;
 }
+/** Whole scan units still available after quantities already entered, using the six-decimal conversion contract. */
+export function getReceiptScanAllowance(remainingQuantity: number, factor: number | undefined, enteredQuantity: number) {
+  function scaled(value: number | undefined) {
+    if (value === undefined || !Number.isFinite(value) || value < 0 || value >= 1e16) return null;
+    const fixed = value.toFixed(6);
+    return Number(fixed) === value ? BigInt(fixed.replace('.', '')) : null;
+  }
+  const remaining = scaled(remainingQuantity);
+  const conversion = scaled(factor);
+  const entered = scaled(enteredQuantity);
+  if (remaining === null || conversion === null || conversion <= 0n || entered === null) return null;
+  const scale = 1_000_000n;
+  const available = remaining * scale - entered * conversion;
+  if (available <= 0n) return 0;
+  const count = available / (conversion * scale);
+  return count <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(count) : null;
+}
+
 export function assertReceiptQuantities(values: ReceiptForm, task: ReceivingTask) {
   for (const line of values.lines) {
     const original = task.lines.find(candidate => candidate.inboundRequestItemId === line.inboundRequestItemId);

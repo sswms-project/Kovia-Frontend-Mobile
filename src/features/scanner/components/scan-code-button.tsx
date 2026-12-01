@@ -21,6 +21,8 @@ interface Props {
   readonly continuous?: boolean;
   /** Complete a multi-step scan session after the owning form has accepted all required codes. */
   readonly closeAfterScan?: () => boolean;
+  /** Release the camera after the last required scan, retaining the explicit confirmation action. */
+  readonly stopAfterScan?: () => boolean;
   readonly showScannedCode?: boolean;
   readonly status?: string;
   readonly onScan: (code: string) => ScanResult;
@@ -32,12 +34,14 @@ interface Props {
   readonly onBeforeClose?: () => boolean | Promise<boolean>;
 }
 
-export function ScanCodeButton({ label, title, locationHint, disabled = false, renderIcon, compact = false, continuous = false, closeAfterScan, showScannedCode = true, status, onScan, onOpen, onClose, confirm, onBeforeClose }: Props) {
+export function ScanCodeButton({ label, title, locationHint, disabled = false, renderIcon, compact = false, continuous = false, closeAfterScan, stopAfterScan, showScannedCode = true, status, onScan, onOpen, onClose, confirm, onBeforeClose }: Props) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
+  const [scanStopped, setScanStopped] = useState(false);
+  const stopped = useRef(false);
   const session = useRef(0);
   useEffect(() => () => { session.current += 1; }, []);
-  function start() { session.current += 1; onOpen?.(); setOpen(true); }
+  function start() { session.current += 1; stopped.current = false; setScanStopped(false); onOpen?.(); setOpen(true); }
   function close() { session.current += 1; setOpen(false); onClose?.(); }
   async function requestClose() { if (!onBeforeClose || await onBeforeClose()) close(); }
   return <>
@@ -51,13 +55,16 @@ export function ScanCodeButton({ label, title, locationHint, disabled = false, r
     <Modal visible={open && !disabled} animationType="slide" onRequestClose={() => { void requestClose(); }}>
       <View style={styles.root}>{open && !disabled && <ScannerScreen title={title} locationHint={locationHint} status={status} repeatGuardMs={continuous ? 1000 : undefined}
         showScannedCode={showScannedCode}
+        scanStopped={scanStopped}
         onClose={() => { void requestClose(); }}
         confirm={confirm && { ...confirm, onPress: () => { confirm.onPress(); close(); } }}
         onScan={async (code) => {
+          if (stopped.current) return false;
           const attempt = session.current;
           const accepted = await onScan(code);
           if (attempt === session.current && accepted === true) {
             if (!continuous) close();
+            else if (stopAfterScan?.()) { stopped.current = true; setScanStopped(true); }
             else if (closeAfterScan?.()) await requestClose();
           }
           return accepted;
