@@ -16,6 +16,7 @@ interface PendingCommand { operation: string; commandId: string; content: string
 interface Options<T extends FieldValues> {
   form: UseFormReturn<T>; feature: string; documentId: string; lineId?: string; version?: string; enabled: boolean;
   assertCurrent: () => void;
+  onStaleDraft?: (version: string) => void;
 }
 function editable(values: FieldValues): Record<string, unknown> {
   return Object.fromEntries(Object.entries(values).map(([key, value]) => [key,
@@ -62,6 +63,21 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
       if (!draft) { ready.current = true; return; }
       const discard = () => { if (!active) return; void formDraftStorage.remove(scope).catch(failure => toast.error(getApiErrorMessage(failure))); ready.current = true; };
       if (draft.version !== latest.current.version) {
+        if (latest.current.onStaleDraft) {
+          Alert.alert('Lượt nhập dở thuộc phiên bản cũ', 'Giữ số liệu để đối chiếu hàng đã gom. Không gửi dữ liệu cũ vào phiên bản mới. Chỉ bỏ nháp sau khi đã đối soát hàng thực tế.', [
+            { text: 'Xem để đối soát', onPress: () => {
+              if (!active) return;
+              try {
+                assertScope();
+                latest.current.form.reset(editable(draft.values) as T);
+                latest.current.onStaleDraft?.(draft.version);
+                ready.current = true;
+              } catch (failure) { toast.error(getApiErrorMessage(failure)); }
+            } },
+            { text: 'Bỏ nháp sau đối soát', style: 'destructive', onPress: discard },
+          ]);
+          return;
+        }
         Alert.alert('Cần kiểm tra chứng từ', 'Chứng từ đã đổi phiên bản. Bản nháp cũ không được khôi phục vào phiên bản mới.', [{ text: 'Đã hiểu', onPress: discard }]);
         return;
       }

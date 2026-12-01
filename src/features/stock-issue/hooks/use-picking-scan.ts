@@ -38,7 +38,7 @@ export function usePickingScan(item: StockIssueItem, form: UseFormReturn<PickFor
   }
   function scanSource(code: string) {
     if (disabled) return false;
-    clearProduct(); setError(null);
+    clearProduct(false); setError(null);
     form.setValue('scannedSlotCode', '', { shouldDirty: true });
     if (!matchesSource(code)) { setError('Mã vị trí không khớp. Quét mã kệ hoặc nhãn ô thuộc nguồn đang chọn.'); return false; }
     form.setValue('scannedSlotCode', code.trim(), { shouldDirty: true }); setSourceInput(''); return true;
@@ -48,7 +48,8 @@ export function usePickingScan(item: StockIssueItem, form: UseFormReturn<PickFor
     if (!matchesSource(form.getValues('scannedSlotCode'))) { setError('Quét vị trí nguồn trước khi quét mã hàng.'); return false; }
     if (!matchesProduct(code)) { clearProduct(!eachUnit); setError('Mã hàng không khớp với sản phẩm cần lấy.'); return false; }
     const current = form.getValues('pickedQuantity');
-    const next = eachUnit ? nextScanQuantity(Number.isFinite(current) ? current : 0, 1, factor, maximum) : maximum;
+    const next = eachUnit ? nextScanQuantity(Number.isFinite(current) ? current : 0, 1, factor, maximum)
+      : Number.isFinite(current) && current > 0 ? Math.min(current, maximum) : maximum;
     if (next === null || next <= 0) { setError('Đã đủ số lượng được lấy tại vị trí này.'); return false; }
     form.setValue('scannedBarcode', code.trim(), { shouldDirty: true });
     form.setValue('pickedQuantity', next, { shouldDirty: true, shouldValidate: true });

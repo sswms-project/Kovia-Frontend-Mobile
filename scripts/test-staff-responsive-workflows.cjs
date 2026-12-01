@@ -763,3 +763,11 @@ test('transfer allocation focuses its quantity only after an accepted camera sca
     assert.equal(focused, 2);
   } finally { global.requestAnimationFrame = oldRequest; global.cancelAnimationFrame = oldCancel; }
 });
+
+test('rescanning a restored picking row preserves its entered quantity instead of replacing it with the maximum', () => {
+  const f = pickingScanFixture({ factor: 10, maximum: 20 });
+  f.form.values.pickedQuantity = 10;
+  assert.equal(f.render().scanSource('A04'), true);
+  assert.equal(f.render().scanProduct('BAR-A'), true);
+  assert.equal(f.form.values.pickedQuantity, 10);
+});

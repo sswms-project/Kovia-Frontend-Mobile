@@ -44,3 +44,10 @@ export const dispatchCommandSchema = z.object({ ...command, pickDetailIds: z.arr
 export type StockIssue = z.infer<typeof stockIssueSchema>;
 export type StockIssueItem = z.infer<typeof stockIssueItemSchema>;
 export type PickForm = z.infer<typeof pickFormSchema>;
+export const pickingRoundRowSchema = pickFormSchema.omit({ scannedBarcode: true, scannedSlotCode: true, scannedStagingSlotCode: true })
+  .extend({ destinationStagingSlotId: id, destinationPath: text.max(1000) });
+export const pickingRoundRowsSchema = z.array(pickingRoundRowSchema).max(20, 'Mỗi lượt tối đa 20 nguồn hàng. Hãy đưa lượt này vào khu chờ xuất trước.');
+// Persist quantities separately from the scan proof that is valid only in the active session.
+export const pickingRoundDraftSchema = z.object({ rowsJson: text.max(12_000, 'Lượt quá lớn để giữ nháp an toàn. Hãy kết thúc lượt hiện tại.') });
+export type PickingRoundRow = z.infer<typeof pickingRoundRowSchema>;
+export type PickingRoundDraft = z.infer<typeof pickingRoundDraftSchema>;

@@ -344,7 +344,7 @@ test('normal draft eviction never removes unresolved commands, and a full pendin
   for (let index = 0; index < 12; index++) assert.equal((await f.storage.read(scope(`pending-${index}`))).pending, true);
   await f.storage.clear(); assert.equal(f.values.size, 0);
 });
-function draftFixture(store = storageFixture()) {
+function draftFixture(store = storageFixture(), extraOptions = {}) {
   const runtime = hooks(); let protection; const alerts = []; let dirty = true; let versionIsCurrent = true;
   const selection = { identity: 'user', warehouseId: 'warehouse' }; const session = { signedIn: true };
   let values = { receiptCode: 'PN001', scannedSlotCode: 'SCANNED', documentEvidenceIds: ['photo'] };
@@ -360,7 +360,7 @@ function draftFixture(store = storageFixture()) {
       isApiErrorResponse: failure => typeof failure?.statusCode === 'number' && typeof failure?.message === 'string' },
     '@/lib/form-draft-storage': { formDraftStorage: store.storage }, './use-screen-exit': { useExitProtection: read => { protection = read; } },
   });
-  const render = () => runtime.render(() => useFormDraft({ feature: 'receipt', documentId: 'inbound', lineId: 'new', version: 'v1', enabled: true, form,
+  const render = () => runtime.render(() => useFormDraft({ feature: 'receipt', documentId: 'inbound', lineId: 'new', version: 'v1', enabled: true, form, ...extraOptions,
     assertCurrent: () => { if (!versionIsCurrent) throw new Error('Version changed'); } }));
   return { store, render, protection: () => protection(), alerts, selection, form, session,
     stale: () => { versionIsCurrent = false; }, cleanup: runtime.cleanup };
@@ -639,11 +639,17 @@ test('handoff response racing a Home dialog is dropped, while a later fresh chec
 });
 
 
-function notificationRealtimeFixture(startFailures = 0, transfer) {
+function notificationRealtimeFixture(startFailures = 0, transfer, workspace = false) {
   const runtime = hooks(); const invalidations = []; const refreshes = []; const connections = [];
   const app = { currentState: 'active', addEventListener: (_, callback) => { app.change = callback; return { remove() { app.change = null; } }; } };
   const access = { valid: true }; const options = { enabled: true, identity: 'user', signature: 'scope' };
-  const client = { getQueryData: () => ({}), invalidateQueries: value => { invalidations.push(value.queryKey); return Promise.resolve(); } };
+  const invalidationOptions = [];
+  const selection = { identity: 'user', signature: 'scope', warehouseId: 'warehouse', revision: 1, transitioning: false };
+  const workspaceAccess = { selection, ready: true, validated: true,
+    profile: { data: { tenantId: 'tenant', permissions: ['notifications', 'tasks'] } } };
+  const client = { getQueryData: () => ({}), invalidateQueries: value => {
+    invalidations.push(value.queryKey); invalidationOptions.push(value); return Promise.resolve();
+  } };
   const onRefresh = event => refreshes.push(event);
   class HubConnectionBuilder {
     withUrl(url, config) { this.config = config; return this; }
@@ -671,10 +677,72 @@ function notificationRealtimeFixture(startFailures = 0, transfer) {
     '@/lib/token-storage': { tokenStorage: { get: async () => ({ accessToken: 'fixture-token' }) } },
     '../notifications': { assertNotificationContext: () => { if (!access.valid) throw new Error('revoked'); } },
   });
-  const render = () => runtime.render(() => useNotificationRealtime(options.enabled, options.identity, options.signature, onRefresh, transfer));
+  const { useWorkspaceNotificationRealtime } = workspace ? load('src/features/notifications/hooks/use-workspace-notification-realtime.ts', {
+    react: runtime.react, '@tanstack/react-query': { useQueryClient: () => client },
+    '@/config/permission-codes': { P: { NOTIFICATIONS_VIEW: 'notifications', WAREHOUSE_TASKS_VIEW_OWN: 'tasks' } },
+    '@/features/warehouse-access/hooks/use-warehouse-access': { useWarehouseAccess: () => workspaceAccess },
+    '@/features/warehouse-access/warehouse-access.store': { useWarehouseSelection: { getState: () => selection } },
+    './use-notification-realtime': { useNotificationRealtime },
+  }) : {};
+  const render = () => runtime.render(() => workspace ? useWorkspaceNotificationRealtime()
+    : useNotificationRealtime(options.enabled, options.identity, options.signature, onRefresh, transfer));
   render();
-  return { render, app, options, access, connections, invalidations, refreshes, cleanup: () => runtime.cleanup() };
+  return { render, app, options, access, connections, invalidations, invalidationOptions, selection, workspaceAccess,
+    refreshes, cleanup: () => runtime.cleanup() };
 }
+
+test('workspace realtime refreshes notifications and both current task feeds on assignment, connection and resume', async () => {
+  const f = notificationRealtimeFixture(0, undefined, true);
+  try {
+    await tick();
+    const connection = f.connections[0];
+    f.invalidations.length = 0; f.invalidationOptions.length = 0;
+    connection.handlers.NotificationCreated({ type: 'TaskAssigned', referenceType: 'StockIssueRequest', referenceId: 'issue' });
+    assert.deepEqual(f.invalidations, [['notifications', 'user'], ['warehouse', 'user', 'warehouse', 1]]);
+    const queryClient = new (require('@tanstack/react-query').QueryClient)();
+    const key = (resource, identity = 'user', warehouse = 'warehouse', revision = 1) => ['warehouse', identity, warehouse, revision, resource];
+    const currentTasks = [key('my-tasks'), key('warehouse-task-feed')];
+    const unrelated = [key('stock-issue'), key('receiving'), key('my-tasks', 'other-user'),
+      key('my-tasks', 'user', 'other-warehouse'), key('my-tasks', 'user', 'warehouse', 0)];
+    [...currentTasks, ...unrelated].forEach(queryKey => queryClient.setQueryData(queryKey, { preserved: true }));
+    await queryClient.invalidateQueries(f.invalidationOptions[1]);
+    currentTasks.forEach(queryKey => assert.equal(queryClient.getQueryState(queryKey).isInvalidated, true));
+    unrelated.forEach(queryKey => assert.equal(queryClient.getQueryState(queryKey).isInvalidated, false));
+    queryClient.clear();
+    f.invalidations.length = 0;
+    connection.reconnected();
+    assert.deepEqual(f.invalidations, [['notifications', 'user'], ['warehouse', 'user', 'warehouse', 1]]);
+    const late = connection.handlers.NotificationCreated;
+    f.app.change('background'); f.render(); f.invalidations.length = 0;
+    late(); assert.equal(f.invalidations.length, 0);
+    f.app.change('active'); f.render(); await tick();
+    assert.ok(f.invalidations.some(queryKey => queryKey[0] === 'warehouse'));
+    // Warehouse changes reject an old callback before React has cleaned up its connection.
+    f.invalidations.length = 0; f.selection.revision++;
+    f.connections.at(-1).handlers.NotificationCreated();
+    assert.ok(f.invalidations.every(queryKey => queryKey[0] === 'notifications'));
+    f.render(); await tick();
+    assert.deepEqual(f.invalidations.at(-1), ['warehouse', 'user', 'warehouse', 2]);
+  } finally { f.cleanup(); }
+});
+
+test('workspace realtime requires notification access and only refreshes task feeds with current task permission', async () => {
+  const f = notificationRealtimeFixture(0, undefined, true);
+  try {
+    await tick();
+    f.workspaceAccess.profile.data.permissions = ['notifications']; f.render(); await tick();
+    f.invalidations.length = 0;
+    f.connections.at(-1).handlers.NotificationCreated();
+    assert.deepEqual(f.invalidations, [['notifications', 'user']]);
+    const late = f.connections.at(-1).handlers.NotificationCreated;
+    f.workspaceAccess.validated = false; f.render(); f.invalidations.length = 0;
+    late(); assert.equal(f.invalidations.length, 0);
+    f.workspaceAccess.validated = true; f.workspaceAccess.profile.data.permissions = ['tasks']; f.render();
+    assert.equal(f.connections.length, 2);
+    const layout = readFileSync(path.resolve(root, 'src/app/(app)/_layout.tsx'), 'utf8');
+    assert.match(layout, /function NewTaskAnnouncer\(\)\s*\{\s*useWorkspaceNotificationRealtime\(\);/);
+  } finally { f.cleanup(); }
+});
 
 test('notification realtime refreshes on event/start/reconnect and stops delivering after background, revocation or cleanup', async () => {
   const f = notificationRealtimeFixture();
@@ -1140,4 +1208,281 @@ test('successful receipt submit remains locked on old data if its post-commit re
     assert.ok(calls.indexOf('committed') > calls.indexOf('clear'));
     assert.ok(calls.indexOf('committed') < calls.indexOf('fresh-read'));
   } finally { runtime.cleanup(); }
+});
+
+function pickingRoundFixture() {
+  const { randomUUID } = require('node:crypto');
+  const runtime = hooks(); const requests = []; const alerts = []; const forms = []; const events = {};
+  const schema = load('src/features/stock-issue/stock-issue.schema.ts', {
+    '@/lib/dotnet-guid.schema': load('src/lib/dotnet-guid.schema.ts'),
+    '@/lib/warehouse-contract.schema': load('src/lib/warehouse-contract.schema.ts', { './dotnet-guid.schema': load('src/lib/dotnet-guid.schema.ts') }),
+  });
+  const rules = load('src/features/stock-issue/stock-issue.ts', { '@/features/inventory/inventory.labels': inventoryLabels,
+    '@/features/scanner/warehouse-scan': load('src/features/scanner/warehouse-scan.ts') });
+  const roundRules = load('src/features/stock-issue/picking-round.ts', { './stock-issue': rules, './stock-issue.schema': schema });
+  const staging = randomUUID(); const ids = [randomUUID(), randomUUID()];
+  const items = ids.map((id, index) => ({ id, productId: randomUUID(), sku: `SKU-${index}`, barcode: `BAR-${index}`, productName: `Product ${index}`,
+    quantity: 2, pickedQuantity: 0, conversionFactor: 1, enteredUnitName: 'Cái', pickDetails: [],
+    pickLocations: [{ inventoryStockId: randomUUID(), slotId: randomUUID(), slotCode: `S${index}`, zoneCode: 'Z', rackCode: 'R', reservedQuantity: 2 }] }));
+  const context = { contextKey: 'scope', canView: true, access: { selection: { warehouseId: 'warehouse' } },
+    detail: { data: { version: 'v1', items }, refetch: async () => ({ data: context.detail.data }) },
+    actions: { refetch: async () => ({ data: { currentVersion: context.detail.data.version, allowedActions: ['Pick'] } }) },
+    allowed: () => !context.denied, assertPickingContext() { if (context.denied) throw new Error('Access denied'); },
+    refresh: async () => { context.refreshes = (context.refreshes ?? 0) + 1; } };
+  const draft = { snapshots: [], cleared: 0, async execute(command, send, rejected) {
+    this.snapshots.push(structuredClone(command));
+    try { return await send(); } catch (failure) { if (failure.statusCode === 400) rejected?.(); throw failure; }
+  }, async clear() { this.cleared++; }, async flushForExit() {}, };
+  const api = { destination: async () => ({ version: context.detail.data.version, slotId: staging, path: 'Khu chờ xuất' }),
+    async pick(_, body, guard) { guard(); requests.push(structuredClone(body)); if (api.failure) throw api.failure; } };
+  const { usePickingRound } = load('src/features/stock-issue/hooks/use-picking-round.ts', {
+    react: runtime.react, '@hookform/resolvers/zod': { zodResolver() {} },
+    'react-native': { AppState: { addEventListener: (_, callback) => { events.change = callback; return { remove() {} }; } },
+      Alert: { alert: (title, message, buttons) => alerts.push({ title, message, buttons }) } },
+    'react-hook-form': { useForm(options) {
+      const ref = runtime.react.useRef(null);
+      if (!ref.current) {
+        const form = { values: structuredClone(options.defaultValues), formState: { isDirty: false }, control: {},
+          getValues(name) { return name ? this.values[name] : this.values; },
+          reset(value = options.defaultValues) { this.values = structuredClone(value); this.formState.isDirty = false; },
+          setValue(name, value, flags) { this.values[name] = value; if (flags?.shouldDirty) this.formState.isDirty = true; },
+          handleSubmit(callback) { return async () => callback(form.values); } };
+        form.control.form = form; ref.current = form; forms.push(form);
+      }
+      return ref.current;
+    }, useWatch: ({ control, name }) => control.form.values[name] },
+    '@/hooks/use-form-draft': { useFormDraft: () => draft }, '@/hooks/use-screen-exit': { useExitProtection() {} },
+    '@/features/inventory/inventory.labels': inventoryLabels,
+    '@/lib/api-error': { WorkflowBlockedError: class WorkflowBlockedError extends Error {}, getApiErrorMessage: failure => failure.message, logApiError() {} },
+    '@/lib/warehouse-command': { warehouseCommand: (_, body) => ({ commandId: randomUUID(), content: JSON.stringify(body) }) },
+    '../stock-issue.api': { stockIssueApi: api }, '../stock-issue': rules, '../picking-round': roundRules, '../stock-issue.schema': schema,
+  });
+  const documentId = randomUUID();
+  const render = () => runtime.render(() => usePickingRound(documentId, context)); render();
+  function scan(index, amount = 2) {
+    forms[0].values = { ...forms[0].values, pickedQuantity: amount, scannedSlotCode: `S${index}`, scannedBarcode: `BAR-${index}` };
+    forms[0].formState.isDirty = true;
+  }
+  return { render, context, api, requests, draft, forms, events, alerts, items, schema, roundRules, scan, cleanup: () => runtime.cleanup(),
+    start: async () => { await render().beginPick(items[0], items[0].pickLocations[0].inventoryStockId); return render(); } };
+}
+
+test('picking round collects two sources continuously without POST and confirms them in one immutable command', async () => {
+  const f = pickingRoundFixture();
+  try {
+    await f.start(); f.scan(0); await f.render().collect();
+    assert.equal(f.requests.length, 0); assert.equal(f.render().rows.length, 1);
+    assert.equal(f.render().editor.item.id, f.items[1].id);
+    f.scan(1); await f.render().collect();
+    assert.equal(f.render().editor, null); assert.equal(f.render().rows.length, 2); assert.equal(f.requests.length, 0);
+    assert.ok(!/BAR-|scannedSlotCode|scannedBarcode/.test(f.forms[1].values.rowsJson));
+    await f.render().submit(); assert.equal(f.requests.length, 1); assert.equal(f.requests[0].items.length, 2);
+    assert.equal(f.draft.cleared, 1); assert.equal(f.render().rows.length, 0);
+  } finally { f.cleanup(); }
+});
+
+test('picking round preserves pending command after timeout and retries exact same ID and payload', async () => {
+  const f = pickingRoundFixture();
+  try {
+    await f.start(); f.scan(0); await f.render().collect();
+    f.api.failure = new Error('timeout'); await f.render().submit();
+    assert.equal(f.render().pending, true); assert.match(f.render().notice, /Chưa xác định/);
+    const original = JSON.stringify(f.requests[0]);
+    // Retry still reaches BE replay even when its first commit advanced the server version.
+    f.context.detail.data.version = 'v2'; f.render(); delete f.api.failure;
+    await f.render().submit(); assert.equal(f.requests.length, 2);
+    assert.equal(JSON.stringify(f.requests[1]), original); assert.equal(f.render().pending, false);
+  } finally { f.cleanup(); }
+});
+
+test('restored or interrupted round quantities require fresh scans and cannot submit stale proof', async () => {
+  const f = pickingRoundFixture();
+  try {
+    await f.start(); f.scan(0); await f.render().collect();
+    f.events.change('background'); f.render();
+    await f.render().submit(); assert.equal(f.requests.length, 0); assert.match(f.render().notice, /quét lại/);
+    assert.equal(f.render().rows[0].pickedQuantity, 2);
+    await f.render().edit(f.render().rows[0]); await tick(); f.scan(0); await f.render().collect();
+    await f.render().submit(); assert.equal(f.requests.length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('changed version or permission blocks a round without clearing temporary quantities', async () => {
+  const f = pickingRoundFixture();
+  try {
+    await f.start(); f.scan(0); await f.render().collect();
+    f.context.detail.data.version = 'v2';
+    assert.equal(f.render().stale, true); await f.render().submit();
+    assert.equal(f.requests.length, 0); assert.equal(f.render().rows.length, 1);
+    f.context.detail.data.version = 'v1'; f.context.denied = true;
+    await f.render().submit(); assert.equal(f.requests.length, 0); assert.equal(f.render().rows.length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('post success plus refresh failure stays committed and cannot send the collected quantities again', async () => {
+  const f = pickingRoundFixture();
+  try {
+    await f.start(); f.scan(0); await f.render().collect();
+    f.context.refresh = async () => { throw new Error('GET failed'); };
+    await f.render().submit(); assert.equal(f.requests.length, 1); assert.equal(f.render().rows.length, 0);
+    assert.match(f.render().notice, /Đã ghi nhận lượt nhưng/);
+    await f.render().beginPick(f.items[0], f.items[0].pickLocations[0].inventoryStockId);
+    await f.render().submit(); assert.equal(f.requests.length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('round input aggregates quantities across sources, rejects duplicates and enforces bounded draft size', () => {
+  const f = pickingRoundFixture();
+  try {
+    const first = f.items[0];
+    const secondSource = { ...first.pickLocations[0], inventoryStockId: require('node:crypto').randomUUID(), slotCode: 'OTHER' };
+    first.pickLocations.push(secondSource);
+    const row = { stockIssueRequestItemId: first.id, inventoryStockId: first.pickLocations[0].inventoryStockId,
+      pickedQuantity: 2, scannedSlotCode: 'S0', scannedBarcode: 'BAR-0' };
+    assert.throws(() => f.roundRules.assertPickingRound([row, { ...row, inventoryStockId: secondSource.inventoryStockId, scannedSlotCode: 'OTHER' }], f.context.detail.data), /Tổng lượng/);
+    assert.throws(() => f.roundRules.assertPickingRound([row, row], f.context.detail.data), /lặp/);
+    assert.equal(f.roundRules.remainingPickingQueue(f.context.detail.data, [row]).some(value => value.item.id === first.id), false);
+    assert.throws(() => f.schema.pickingRoundDraftSchema.parse({ rowsJson: 'x'.repeat(12001) }));
+  } finally { f.cleanup(); }
+});
+
+test('skipping a dirty picking line asks once, preserves collected rows and does not post stock', async () => {
+  const f = pickingRoundFixture();
+  try {
+    await f.start(); f.scan(0); await f.render().collect(); f.scan(1, 1);
+    f.render().skip(); assert.equal(f.alerts.length, 1); assert.equal(f.render().rows.length, 1);
+    f.alerts[0].buttons.at(-1).onPress(); await tick();
+    assert.equal(f.render().editor, null); assert.equal(f.render().rows.length, 1); assert.equal(f.requests.length, 0);
+  } finally { f.cleanup(); }
+});
+
+test('picking round never sends when durable pending storage fails or preflight cannot verify the document', async () => {
+  const f = pickingRoundFixture();
+  try {
+    await f.start(); f.scan(0); await f.render().collect();
+    const execute = f.draft.execute;
+    f.draft.execute = async () => { throw new Error('Storage full'); };
+    await f.render().submit(); assert.equal(f.requests.length, 0); assert.equal(f.render().pending, false); assert.equal(f.render().rows.length, 1);
+    f.draft.execute = execute;
+    f.context.detail.refetch = async () => ({ isError: true });
+    await f.render().submit(); assert.equal(f.requests.length, 0); assert.equal(f.render().rows.length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('known success remains non-resubmittable if clearing its persisted marker fails', async () => {
+  const f = pickingRoundFixture();
+  try {
+    await f.start(); f.scan(0); await f.render().collect();
+    f.draft.clear = async () => { throw new Error('Storage unavailable'); };
+    await f.render().submit(); assert.equal(f.requests.length, 1); assert.equal(f.render().blocked, true);
+    assert.match(f.render().notice, /Đã ghi nhận nhưng/);
+    await f.render().submit(); assert.equal(f.requests.length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('authoritative validation rejection releases the immutable command so the user can correct the round', async () => {
+  const f = pickingRoundFixture();
+  try {
+    await f.start(); f.scan(0); await f.render().collect();
+    f.api.failure = Object.assign(new Error('Invalid quantity'), { statusCode: 400 });
+    await f.render().submit(); assert.equal(f.render().pending, false);
+    delete f.api.failure; await f.render().submit();
+    assert.equal(f.requests.length, 2); assert.notEqual(f.requests[0].commandId, f.requests[1].commandId);
+  } finally { f.cleanup(); }
+});
+
+test('batch draft strips scan fields and enforces 20 rows without increasing shared storage limits', () => {
+  const f = pickingRoundFixture();
+  try {
+    const row = { stockIssueRequestItemId: f.items[0].id, inventoryStockId: f.items[0].pickLocations[0].inventoryStockId,
+      pickedQuantity: 2, destinationStagingSlotId: require('node:crypto').randomUUID(), destinationPath: 'Chờ xuất',
+      scannedSlotCode: 'OLD-SCAN', scannedBarcode: 'OLD-BARCODE' };
+    assert.ok(!f.roundRules.writePickingRound([row]).includes('OLD-'));
+    assert.throws(() => f.roundRules.writePickingRound([row, row]), /lặp/);
+    assert.throws(() => f.roundRules.writePickingRound(Array.from({ length: 21 }, () => ({ ...row, inventoryStockId: require('node:crypto').randomUUID() }))));
+  } finally { f.cleanup(); }
+});
+
+test('restoring a serialized round opens its overview and clears in-memory verification', async () => {
+  const f = pickingRoundFixture();
+  try {
+    await f.start(); f.scan(0); await f.render().collect();
+    const rows = f.render().rows.map(row => ({ ...row, pickedQuantity: 1 }));
+    f.forms[1].reset({ rowsJson: f.roundRules.writePickingRound(rows) });
+    f.render(); const restored = f.render();
+    assert.equal(restored.rows[0].pickedQuantity, 1); assert.equal(restored.editor, null);
+    assert.deepEqual(restored.proofs, {}); await restored.submit(); assert.equal(f.requests.length, 0);
+  } finally { f.cleanup(); }
+});
+
+test('success arriving after a context transition cannot clear or refill another workspace', async () => {
+  const f = pickingRoundFixture(); let resolve;
+  try {
+    await f.start(); f.scan(0); await f.render().collect();
+    f.api.pick = async (_, body, guard) => { guard(); f.requests.push(body); await new Promise(done => { resolve = done; }); };
+    const sending = f.render().submit(); await tick();
+    f.context.contextKey = 'another-workspace'; f.render(); resolve(); await sending;
+    assert.equal(f.render().rows.length, 0); assert.equal(f.draft.cleared, 0); assert.equal(f.render().notice, null);
+    assert.equal(f.render().pending, false);
+  } finally { f.cleanup(); }
+});
+
+test('adjacent products at the same identified slot reuse only its slot QR, and background invalidates that proof', async () => {
+  const f = pickingRoundFixture();
+  try {
+    const source = f.items[0].pickLocations[0];
+    f.items[1].pickLocations[0].slotId = source.slotId; f.items[1].pickLocations[0].slotCode = source.slotCode;
+    await f.start(); f.scan(0); f.forms[0].values.scannedSlotCode = `KOVIA:LOC:SLOT:${source.slotId}`;
+    await f.render().collect();
+    assert.equal(f.render().editor.item.id, f.items[1].id);
+    assert.equal(f.forms[0].values.scannedSlotCode, `KOVIA:LOC:SLOT:${source.slotId}`);
+    assert.equal(f.forms[0].values.scannedBarcode, '');
+    f.events.change('background'); f.render(); assert.equal(f.forms[0].values.scannedSlotCode, '');
+    assert.equal(Object.keys(f.render().proofs).length, 0);
+  } finally { f.cleanup(); }
+});
+
+test('closing a kept round ends its draft subscription and reopening restores an unverified overview', async () => {
+  const f = pickingRoundFixture();
+  try {
+    await f.start(); f.scan(0); await f.render().collect();
+    const saved = f.forms[1].values.rowsJson;
+    f.render().close(); assert.equal(f.render().visible, false); assert.equal(f.render().hasDraft, true);
+    await f.start(); f.forms[1].reset({ rowsJson: saved }); f.render();
+    assert.equal(f.render().visible, true); assert.equal(f.render().editor, null); assert.deepEqual(f.render().proofs, {});
+    assert.equal(f.render().rows.length, 1);
+  } finally { f.cleanup(); }
+});
+
+
+test('stale picking draft opt-in retains quantities for read-only reconciliation without implicit deletion', async () => {
+ const store=storageFixture(); const values={rowsJson:JSON.stringify([{pickedQuantity:2}])};
+ await store.storage.write({...record('inbound'),version:'v0',values},()=>{});
+ let restoredVersion;
+ const f=draftFixture(store,{onStaleDraft:version=>{restoredVersion=version;}});
+ try {f.render();await tick();assert.equal(f.alerts[0].buttons[0].text,'Xem để đối soát');
+ f.alerts[0].buttons[0].onPress();await tick();
+ assert.equal(restoredVersion,'v0');assert.deepEqual(f.form.getValues(),values);
+ assert.equal((await store.storage.read(scope())).version,'v0');
+ }finally{f.cleanup();}
+});
+
+test('background invalidation during picking preflight prevents dispatch and preserves temporary quantities', async () => {
+ const f=pickingRoundFixture();let resolve;
+ try {await f.start();f.scan(0);await f.render().collect();
+ f.context.detail.refetch=()=>new Promise(done=>{resolve=done;});
+ const sending=f.render().submit();await tick();f.events.change('background');f.render();
+ resolve({data:f.context.detail.data});await sending;
+ assert.equal(f.requests.length,0);assert.equal(f.render().rows.length,1);assert.match(f.render().notice,/hết hiệu lực/);
+ }finally{f.cleanup();}
+});
+
+test('proof loss while durable command preparation waits rejects before POST and restores editable draft', async () => {
+ const f=pickingRoundFixture();let resolve;let released=false;
+ try {await f.start();f.scan(0);await f.render().collect();
+ f.draft.execute=async(_,send)=>{await new Promise(done=>{resolve=done;});return send();};
+ f.draft.afterRejectedSubmit=async()=>{released=true;};
+ const sending=f.render().submit();await tick();f.events.change('background');f.render();resolve();await sending;
+ assert.equal(f.requests.length,0);assert.equal(released,true);assert.equal(f.render().pending,false);assert.equal(f.render().rows.length,1);
+ }finally{f.cleanup();}
 });
