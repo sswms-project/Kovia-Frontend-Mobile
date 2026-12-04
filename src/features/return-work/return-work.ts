@@ -21,6 +21,14 @@ export function confirmedReturnData(data: ReturnData, command: ReturnCommand): R
 }
 
 export const RETURN_CONDITIONS = { Good: 'Hàng đạt', Damaged: 'Hàng hỏng', Expired: 'Hết hạn', Scrap: 'Không nhập lại kho' } as const;
+export const RETURN_HISTORY_ACTION_LABELS: Readonly<Record<string, string>> = {
+  Create: 'Tạo yêu cầu', Update: 'Chỉnh sửa yêu cầu', Submit: 'Gửi duyệt',
+  Approve: 'Duyệt yêu cầu', SelfApprove: 'Tự duyệt yêu cầu', Reject: 'Từ chối yêu cầu',
+  Cancel: 'Hủy yêu cầu', DeleteDraft: 'Xóa bản nháp', Withdraw: 'Thu hồi yêu cầu',
+  AssignReturnWork: 'Phân công công việc trả hàng', UpdateReturnSchedule: 'Cập nhật lịch thực hiện',
+  ReturnWorkStart: 'Bắt đầu công việc', ReturnWorkPause: 'Tạm dừng công việc', ReturnWorkReturn: 'Trả công việc về quản lý',
+  Restock: 'Nhận và cất hàng khách trả', ConfirmDelivery: 'Xác nhận giao hàng trả nhà cung cấp',
+};
 export function hasReturnPermissions(supplier: boolean, profile: UserProfile | undefined) {
   return !!profile && [P.WAREHOUSE_TASKS_VIEW_OWN, P.WAREHOUSE_TASKS_MANAGE_OWN,
     supplier ? P.SUPPLIER_RETURNS_VIEW : P.GOODS_RETURN_REQUESTS_VIEW,

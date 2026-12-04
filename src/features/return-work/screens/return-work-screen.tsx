@@ -21,7 +21,8 @@ import { taskDate } from '@/features/my-tasks/my-tasks';
 import { CustomerReturnLine } from '../components/customer-return-line';
 import { SupplierReturnLine } from '../components/supplier-return-line';
 import { useReturnTask, useReturnWork } from '../hooks/use-return-work';
-import { conditionSlots, matchesReturnCode, matchesReturnSlot, RETURN_CONDITIONS } from '../return-work';
+import type { ReturnWork } from '../return-work.schema';
+import { conditionSlots, matchesReturnCode, matchesReturnSlot, RETURN_CONDITIONS, RETURN_HISTORY_ACTION_LABELS } from '../return-work';
 
 interface Props { readonly supplier: boolean; readonly taskId: string }
 export function ReturnWorkScreen({ supplier, taskId }: Props) {
@@ -34,10 +35,11 @@ export function ReturnWorkScreen({ supplier, taskId }: Props) {
     {state.canView && state.validId && <Button label="Tải lại công việc" variant="outline" onPress={() => { void state.query.refetch(); }} />}
   </View>;
   return <ReturnWorkspace key={`${state.contextKey}:${state.query.data.sourceDocumentId}`} supplier={supplier} taskId={taskId} documentId={state.query.data.sourceDocumentId}
+    initialWork={'taskId' in state.query.data ? state.query.data : undefined}
     taskFresh={state.query.isSuccess && !state.query.isFetching} taskError={state.query.error} onReloadTask={() => { void state.query.refetch(); }} />;
 }
-function ReturnWorkspace({ supplier, taskId, documentId, taskFresh, taskError, onReloadTask }: Props & { readonly documentId: string; readonly taskFresh: boolean; readonly taskError: Error | null; readonly onReloadTask: () => void }) {
-  const state = useReturnWork(supplier, taskId, documentId, taskFresh); const theme = useTheme();
+function ReturnWorkspace({ supplier, taskId, documentId, taskFresh, taskError, onReloadTask, initialWork }: Props & { readonly documentId: string; readonly taskFresh: boolean; readonly taskError: Error | null; readonly onReloadTask: () => void; readonly initialWork?: ReturnWork }) {
+  const state = useReturnWork(supplier, taskId, documentId, taskFresh, initialWork); const theme = useTheme();
   const data = state.data; const work = data?.work; const document = data?.document;
   useScreenSubtitle(work?.referenceCode);
   const values = useWatch({ control: state.form.control });
@@ -92,12 +94,11 @@ function ReturnWorkspace({ supplier, taskId, documentId, taskFresh, taskError, o
               {state.completed ? <StatusPill label="Đã xử lý" tone="success" /> : work.executionStatus && <StatusPill label={EXECUTION_STATUS_LABEL[work.executionStatus]} tone={EXECUTION_STATUS_TONE[work.executionStatus]} />}
               {work.priority === 'Urgent' && <StatusPill label="Khẩn" tone="danger" />}
             </View>
-            <WorkDetails title="Thông tin phiếu và thao tác">
+            <WorkDetails title="Thông tin phiếu">
               <Text style={[styles.meta, { color: theme.textSecondary }]}>Người thực hiện: {work.assignedToName || 'Bạn'} · Hạn: {taskDate(work.dueAt)}</Text>
               <Text style={[styles.meta, { color: theme.text }]}>{document.reason}</Text>
               {'stockIssueRequestCode' in document && <Text style={[styles.meta, { color: theme.textSecondary }]}>Phiếu xuất: {document.stockIssueRequestCode}</Text>}
               {'sourceGoodsReceiptCode' in document && document.sourceGoodsReceiptCode && <Text style={[styles.meta, { color: theme.textSecondary }]}>Phiếu nhận nguồn: {document.sourceGoodsReceiptCode}</Text>}
-              {document.history?.map((event, index) => <Text key={`${event.createdAt}:${index}`} style={[styles.meta, { color: theme.textSecondary }]}>{event.action} · {event.actorName || 'Hệ thống'} · {taskDate(event.createdAt)}{event.reason ? `\n${event.reason}` : ''}</Text>)}
               {work.canManage && !terminal && (work.executionStatus === 'InProgress'
                 ? <Button label="Tạm dừng công việc" variant="outline" disabled={state.locked} onPress={() => state.openReason('Pause')} />
                 : <Button label="Trả về quản lý" variant="outline" disabled={state.locked} onPress={() => state.openReason('Return')} />)}
@@ -106,7 +107,11 @@ function ReturnWorkspace({ supplier, taskId, documentId, taskFresh, taskError, o
             {editing && <Text accessibilityLiveRegion="polite" style={[styles.label, { color: theme.primary }]}>Đã kiểm tra {verified}/{document.items.length} dòng</Text>}
           </>}
           {!document && <Button label="Tải lại phiếu" variant="outline" disabled={state.command.busy || state.command.pending} onPress={reload} />}
-        </View>} />
+        </View>}
+        ListFooterComponentStyle={document?.history?.length ? styles.historyFooter : undefined}
+        ListFooterComponent={document?.history?.length ? <WorkDetails title="Lịch sử xử lý" defaultOpen={false}>
+          {document.history.map((event, index) => <Text key={`${event.createdAt}:${index}`} style={[styles.meta, { color: theme.textSecondary }]}>{RETURN_HISTORY_ACTION_LABELS[event.action] ?? 'Cập nhật phiếu'} · {event.actorName || 'Hệ thống'} · {taskDate(event.createdAt)}{event.reason ? `\n${event.reason}` : ''}</Text>)}
+        </WorkDetails> : undefined} />
       {!terminal && work?.canManage && <WorkActionBar hint={work.executionStatus === 'InProgress' ? 'Chỉ xác nhận khi đã kiểm tra hàng thực tế.' : 'Bắt đầu công việc trước khi quét và ghi nhận hàng.'}>
         {work.executionStatus !== 'InProgress' ? <Button label={work.startedAt ? 'Tiếp tục thực hiện' : 'Bắt đầu công việc'} disabled={state.locked} onPress={() => state.manage('Start')} />
           : <Button label={supplier ? 'Kiểm tra và xác nhận đã giao' : 'Hoàn tất nhận và cất hàng'} disabled={!canFinish} onPress={() => { void state.review(); }} />}
@@ -124,6 +129,6 @@ function ReturnWorkspace({ supplier, taskId, documentId, taskFresh, taskError, o
 }
 function Separator() { return <View style={styles.separator} />; }
 const styles = StyleSheet.create({ root: { flex: 1 }, gate: { flex: 1, gap: 16, padding: 20 }, content: { padding: 16, paddingBottom: 28, gap: 0, maxWidth: 760, width: '100%', alignSelf: 'center' },
-  header: { gap: 12, paddingBottom: 16 }, heading: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 }, headingCopy: { flex: 1 }, refresh: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  header: { gap: 12, paddingBottom: 16 }, historyFooter: { paddingTop: 16 }, heading: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 }, headingCopy: { flex: 1 }, refresh: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   title: { fontFamily: FontFamily.semibold, fontSize: 20, lineHeight: 28 }, label: { fontFamily: FontFamily.semibold, fontSize: 15, lineHeight: 22 },
   meta: { fontFamily: FontFamily.regular, fontSize: 14, lineHeight: 21 }, pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, separator: { height: 14 } });
