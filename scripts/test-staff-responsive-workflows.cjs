@@ -420,9 +420,12 @@ test('reapplying an unchanged putaway plan preserves scans; changed allocations 
   await h.render().scanSlot(0, 'A1'); await h.render().scanSlot(1, 'A2');
   h.render().replacePlan();
   assert.equal(h.render().confirmPlan, false);
+  assert.equal(h.render().planNotice, 'Đã theo kế hoạch.');
   assert.equal(h.render().scans[`0:${h.fixture.first}`].slot, 'A1');
   assert.equal(h.render().scans[`1:${h.fixture.second}`].slot, 'A2');
-  h.render().form.setValue('lines.0.quantity', '2'); h.render().replacePlan();
+  h.render().form.setValue('lines.0.quantity', '2');
+  assert.equal(h.render().planNotice, null);
+  h.render().replacePlan();
   assert.equal(h.render().confirmPlan, true); assert.equal(h.render().form.getValues('lines.0.quantity'), '2');
   h.render().cancelReplacePlan(); assert.equal(h.render().confirmPlan, false);
   assert.equal(h.render().scans[`0:${h.fixture.first}`].slot, 'A1');
@@ -459,12 +462,16 @@ test('allocation edits retain unaffected proofs and removing rows remaps proofs 
   h.resolveWith(() => new Promise(done => { resolve = done; }));
   const pending = h.render().scanSlot(1, 'A2');
   h.render().remove(0);
-  assert.equal(h.render().scans[`0:${h.fixture.second}`].slot, 'A2');
-  assert.equal(h.render().texts[0], 'A2');
+  // The rescan revoked this row before the async lookup; moving it cannot revive that proof.
+  assert.equal(h.render().scans[`0:${h.fixture.second}`], undefined);
+  assert.equal(h.render().texts[0], undefined);
   assert.equal(h.render().form.getValues('lines.0.destination.id'), h.fixture.second);
   resolve(h.fixture.form.lines[1].destination); assert.equal(await pending, false);
   assert.equal(h.render().scans[`1:${h.fixture.second}`], undefined);
-  h.render().remove(1); assert.equal(h.render().scans[`0:${h.fixture.second}`].slot, 'A2');
+  h.render().remove(1); assert.equal(h.render().scans[`0:${h.fixture.second}`], undefined);
+  h.resolveWith(async () => h.fixture.form.lines[1].destination);
+  await h.render().scanSlot(0, 'A2');
+  assert.equal(h.render().scans[`0:${h.fixture.second}`].slot, 'A2');
 });
 
 test('pick confirmation describes the immutable target source rather than the source selected when opening', () => {
@@ -715,9 +722,10 @@ test('transfer putaway schema enforces unreadable label reason and excludes simu
     assert.equal(schema.putAwayTransferSchema.safeParse({ ...body, entries: [{ ...entries[0], ...change }] }).success, false);
 });
 
-test('transfer allocation focuses its quantity only after an accepted camera scan closes, including cancellation races', async () => {
+test('transfer allocation focuses its quantity only after an accepted camera scan closes, with a workspace-owned camera', async () => {
   const runtime = hooks(), jsx = (type, props) => ({ type, props });
   let activeRuntime = runtime;
+  const scanner = { target: null, completed: null, error: null, acknowledgeCompletion: () => { scanner.completed = null; }, open() {}, close() {}, scan() {} };
   const frames = new Map(); let frameId = 0, focused = 0, accepted = false;
   const oldRequest = global.requestAnimationFrame, oldCancel = global.cancelAnimationFrame;
   global.requestAnimationFrame = callback => { frames.set(++frameId, callback); return frameId; };
@@ -727,40 +735,54 @@ test('transfer allocation focuses its quantity only after an accepted camera sca
       react: { useRef: value => activeRuntime.react.useRef(value), useState: value => activeRuntime.react.useState(value),
         useEffect: (...args) => activeRuntime.react.useEffect(...args), useCallback: callback => callback }, 'react/jsx-runtime': { jsx, jsxs: jsx },
       'lucide-react-native': { ScanLine: 'ScanLine' }, 'react-hook-form': { Controller: 'Controller' },
-      'react-native': { FlatList: 'FlatList', Keyboard: { dismiss() {} }, KeyboardAvoidingView: 'Root', Modal: 'Modal', ScrollView: 'ScrollView', Text: 'Text', View: 'View',
+      'react-native': { FlatList: 'FlatList', Keyboard: { dismiss() {} }, KeyboardAvoidingView: 'Root', Modal: 'Modal', ScrollView: 'ScrollView', Text: 'Text', View: 'View', Pressable: 'Pressable',
         Platform: { OS: 'android' }, StyleSheet: { create: value => value } },
       'react-native-safe-area-context': { SafeAreaProvider: 'Provider', SafeAreaView: 'SafeAreaView' },
       '@/components/work-action-bar': { WorkActionBar: 'WorkActionBar' }, '@/components/ui/alert-banner': { AlertBanner: 'AlertBanner' },
       '@/components/ui/work-details': { WorkDetails: 'WorkDetails' }, '@/components/ui/button': { Button: 'Button' },
       '@/components/ui/confirmation-modal': { ConfirmationModal: 'ConfirmationModal' }, '@/components/ui/selection-field': { SelectionField: 'SelectionField' },
       '@/components/ui/text-field': { TextField: 'TextField' }, '@/constants/theme': { FontFamily: {}, Radius: {} }, '@/hooks/use-theme': { useTheme: () => ({}) },
-      '@/lib/api-error': {}, '@/features/scanner/components/scan-code-button': { ScanCodeButton: 'ScanCodeButton' },
+      '@/lib/api-error': {}, '@/features/scanner/screens/scanner-screen': { ScannerScreen: 'ScannerScreen' },
+      '../hooks/use-transfer-putaway-scanner': { useTransferPutawayScanner: () => scanner },
       '@/features/receiving/receiving.schema': { PUTAWAY_REASON_OPTIONS: [] }, '@/features/scanner/warehouse-scan': scanRules,
       './transfer-location-selector': { TransferLocationSelector: 'TransferLocationSelector' },
     });
     const state = { values: [{ lineId: 'A', lotId: null, destination: { id: 'slot' } }], fields: { fields: [{ id: 'allocation-A' }] },
       sheet: { rows: [{ lineId: 'A', lotId: null, sku: 'SKU', productName: 'Hàng A', baseUnitName: 'Cái' }], receipt: { lines: [] } },
       scans: {}, texts: {}, form: { control: {} }, execution: { mutation: {}, target: null }, suggestions: {}, picker: null,
-      locked: false, scanSlot: async () => accepted };
+      locked: false, planNotice: 'Đã theo kế hoạch.', changeScan: () => {}, scanSlot: async () => accepted };
     const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node && typeof node === 'object' ? [node, ...nodes(node.props?.children)] : [];
     const workspace = nodes(runtime.render(() => TransferPutawayWorkspace({ state, warehouseId: 'warehouse', code: 'PDC' })));
     const list = workspace.find(node => node.type === 'FlatList');
+    const header = nodes(list.props.ListHeaderComponent);
+    assert.ok(header.some(node => node.type === 'AlertBanner' && node.props.title === 'Đã theo kế hoạch.' && node.props.variant === 'success'));
+    assert.equal(header.find(node => node.type === 'Button' && node.props.label === 'Dùng kế hoạch').props.onPress, state.replacePlan);
     const card = nodes(list.props.renderItem({ item: { key: 'A', indices: [0] } })).find(node => typeof node.type === 'function');
     activeRuntime = hooks();
     const render = () => nodes(activeRuntime.render(() => card.type(card.props)));
     render();
     const quantity = () => render().find(node => node.type === 'Controller').props.render({ field: { value: '2' }, fieldState: {} }).props;
     quantity().inputRef.current = { focus: () => focused++, blur() {} };
-    const camera = () => render().find(node => node.type === 'ScanCodeButton' && node.props.label === 'Quét mã vị trí').props;
+    const trigger = () => render().find(node => node.type === 'Button' && node.props.label === 'Quét mã vị trí').props;
     const flush = () => { for (const callback of frames.values()) callback(); frames.clear(); };
-    camera().onOpen(); render(); await camera().onScan('WRONG'); camera().onClose(); render(); flush(); assert.equal(focused, 0);
-    accepted = true; camera().onOpen(); render(); await camera().onScan('RIGHT'); render(); flush(); assert.equal(focused, 0);
-    camera().onClose(); render(); flush(); assert.equal(focused, 1);
+    trigger().onPress(); render(); flush(); assert.equal(focused, 0);
+    scanner.target = { fieldId: 'allocation-A' }; render(); flush(); assert.equal(focused, 0);
+    scanner.target = null; render(); flush(); assert.equal(focused, 0);
+    scanner.completed = { fieldId: 'allocation-A', sequence: 1 }; render(); render(); flush(); assert.equal(focused, 1);
     assert.equal(quantity().showSoftInputOnFocus, false);
     quantity().onPressIn(); render(); flush(); assert.equal(quantity().showSoftInputOnFocus, true); assert.equal(focused, 2);
-    let resolve; state.scanSlot = () => new Promise(done => { resolve = done; });
-    camera().onOpen(); render(); const pending = camera().onScan('RIGHT'); camera().onClose(); render(); resolve(true); await pending; render(); flush();
-    assert.equal(focused, 2);
+    assert.equal(render().some(node => node.type === 'ScannerScreen' || node.type === 'Modal'), false);
+    activeRuntime = runtime;
+    const root = () => nodes(runtime.render(() => TransferPutawayWorkspace({ state, warehouseId: 'warehouse', code: 'PDC' })));
+    const group = () => nodes(root().find(node => node.type === 'FlatList').props.renderItem({ item: { key: 'A', indices: [0] } }));
+    group().find(node => node.type === 'Pressable').props.onPress();
+    assert.equal(group().some(node => typeof node.type === 'function'), false);
+    scanner.target = { fieldId: 'allocation-A', kind: 'slot', sku: 'SKU', path: 'A1' };
+    assert.ok(root().some(node => node.type === 'ScannerScreen'));
+    assert.equal(group().some(node => node.type === 'ScannerScreen'), false);
+    group().find(node => node.type === 'Pressable').props.onPress();
+    assert.ok(group().some(node => typeof node.type === 'function'));
+    assert.ok(root().some(node => node.type === 'ScannerScreen'));
   } finally { global.requestAnimationFrame = oldRequest; global.cancelAnimationFrame = oldCancel; }
 });
 
@@ -770,4 +792,112 @@ test('rescanning a restored picking row preserves its entered quantity instead o
   assert.equal(f.render().scanSource('A04'), true);
   assert.equal(f.render().scanProduct('BAR-A'), true);
   assert.equal(f.form.values.pickedQuantity, 10);
+});
+
+
+test('wrong slot rescans revoke only their allocation proof and block review until corrected', async () => {
+  const h = allocationHook(); h.render().open();
+  await h.render().scanSlot(0, 'A1'); await h.render().scanSlot(1, 'A2');
+  assert.equal(await h.render().scanSlot(1, 'PRODUCT-BARCODE'), false);
+  assert.match(h.render().error, /Không tìm thấy vị trí/);
+  assert.equal(h.render().scans[`1:${h.fixture.second}`], undefined);
+  assert.equal(h.render().scans[`0:${h.fixture.first}`].slot, 'A1');
+  await h.render().review(); assert.equal(h.prepared.length, 0);
+  await h.render().scanSlot(1, 'A2'); await h.render().review(); assert.equal(h.prepared.length, 1);
+});
+
+test('pending, wrong-destination and failed lookup rescans cannot reuse previous slot proof', async () => {
+  for (const failure of ['wrong-destination', 'network']) {
+    const h = allocationHook(); h.render().open();
+    await h.render().scanSlot(0, 'A1'); await h.render().scanSlot(1, 'A2');
+    let resolve, reject;
+    h.resolveWith(() => new Promise((yes, no) => { resolve = yes; reject = no; }));
+    const pending = h.render().scanSlot(1, 'WRONG');
+    await h.render().review(); assert.equal(h.prepared.length, 0);
+    if (failure === 'network') reject(new Error('Mất kết nối')); else resolve(h.fixture.form.lines[0].destination);
+    assert.equal(await pending, false);
+    await h.render().review(); assert.equal(h.prepared.length, 0);
+    assert.equal(h.render().scans[`0:${h.fixture.first}`].slot, 'A1');
+  }
+});
+
+
+test('confirmation labels default unchanged and support short apply/cancel labels', () => {
+  const jsx = (type, props) => ({ type, props });
+  const { ConfirmationModal } = load('src/components/ui/confirmation-modal.tsx', {
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    'react-native': { Modal: 'Modal', ScrollView: 'ScrollView', Text: 'Text', View: 'View', StyleSheet: { create: value => value } },
+    'react-native-reanimated': { useReducedMotion: () => true },
+    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+    'lucide-react-native': { ClipboardCheck: 'ClipboardCheck' },
+    '@/components/ui/alert-banner': { AlertBanner: 'AlertBanner' }, '@/components/ui/button': { Button: 'Button' },
+    '@/constants/theme': { FontFamily: {} }, '@/hooks/use-theme': { useTheme: () => ({}) }, '@/lib/api-error': {},
+  });
+  const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node && typeof node === 'object' ? [node, ...nodes(node.props?.children)] : [];
+  const props = { visible: true, title: 'Áp dụng lại kế hoạch?', description: 'Thay các phân bổ đang nhập. Bạn cần quét lại mã vị trí.', busy: false, onConfirm() {}, onCancel() {} };
+  const buttons = options => nodes(ConfirmationModal(options)).filter(node => node.type === 'Button');
+  assert.deepEqual(buttons(props).map(node => node.props.label), ['Xác nhận', 'Quay lại']);
+  const custom = buttons({ ...props, confirmLabel: 'Áp dụng', cancelLabel: 'Hủy', busy: true });
+  assert.deepEqual(custom.map(node => node.props.label), ['Áp dụng', 'Hủy']);
+  assert.equal(custom[0].props.loading, true); assert.equal(custom[1].props.disabled, true);
+  assert.equal(custom[0].props.onPress, props.onConfirm); assert.equal(custom[1].props.onPress, props.onCancel);
+});
+
+
+function transferScannerFixture() {
+  const allocationState = allocationHook(); allocationState.render().open();
+  const runtime = hooks(); let appState;
+  const { useTransferPutawayScanner } = load('src/features/transfer-receiving/hooks/use-transfer-putaway-scanner.ts', {
+    react: { ...runtime.react, useLayoutEffect: runtime.react.useEffect, useCallback: callback => runtime.react.useRef(callback).current },
+    'react-native': { AppState: { addEventListener: (_, callback) => { appState = callback; return { remove() {} }; } } },
+  });
+  const ids = ['allocation-0', 'allocation-1'];
+  return { allocation: allocationState, ids, background: () => appState('background'), render: () => {
+    const state = allocationState.render();
+    state.fields.fields = ids.map(id => ({ id }));
+    return runtime.render(() => useTransferPutawayScanner(state));
+  } };
+}
+
+test('workspace scanner pins the second allocation and keeps wrong codes open until the correct destination', async () => {
+  const f = transferScannerFixture();
+  await f.allocation.render().scanSlot(0, 'A1');
+  f.render().open(1, 'slot');
+  assert.equal(f.render().target.fieldId, 'allocation-1');
+  f.render().open(0, 'slot'); assert.equal(f.render().target.fieldId, 'allocation-1');
+  assert.equal(await f.render().scan('A1'), false);
+  assert.ok(f.render().target); assert.match(f.render().error, /Mã không khớp/);
+  assert.equal(f.allocation.render().scans[`1:${f.allocation.fixture.second}`], undefined);
+  assert.equal(f.allocation.render().scans[`0:${f.allocation.fixture.first}`].slot, 'A1');
+  assert.equal(await f.render().scan('A2'), true);
+  assert.equal(f.render().target, null); assert.equal(f.render().completed.fieldId, 'allocation-1');
+});
+
+test('cancelling or backgrounding an awaited scan cannot accept a late result or reopen a camera', async () => {
+  for (const background of [false, true]) {
+    const f = transferScannerFixture(); f.render().open(1, 'slot');
+    let resolve;
+    f.allocation.resolveWith(() => new Promise(done => { resolve = done; }));
+    const pending = f.render().scan('A2');
+    if (background) f.background(); else f.render().close();
+    f.render(); resolve(f.allocation.fixture.form.lines[1].destination);
+    assert.equal(await pending, false);
+    assert.equal(f.render().target, null); assert.equal(f.render().completed, null);
+    assert.equal(f.allocation.render().scans[`1:${f.allocation.fixture.second}`].slot, '');
+  }
+});
+
+test('scanner cancels on replacement, changed destination, scope, version or lost permission', async () => {
+  const changes = [
+    f => { f.ids[1] = 'replaced-allocation'; },
+    f => { f.allocation.render().form.setValue('lines.1.destination', { id: 'other', path: 'Other' }); },
+    f => { f.allocation.execution.key = 'other-user'; },
+    f => { f.allocation.state.data.putAway.planVersion = 'plan-v2'; },
+    f => { f.allocation.execution.allowed = () => false; },
+  ];
+  for (const change of changes) {
+    const f = transferScannerFixture(); f.render().open(1, 'slot'); assert.ok(f.render().target);
+    change(f); assert.equal(f.render().target, null);
+    assert.equal(await f.render().scan('A2'), false); assert.equal(f.render().completed, null);
+  }
 });
