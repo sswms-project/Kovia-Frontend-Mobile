@@ -215,3 +215,60 @@ test('customer changing condition clears location proof and selects only that co
   render().find(node => node.type === 'SelectionField' && node.props.label === 'Tình trạng thực nhận').props.onChange('Scrap');
   assert.equal(render().some(node => node.type === 'ScanCodeButton'), false);
 });
+
+function returnLoadFixture({ supplier = false, fresh = true, initial, pending = false } = {}) {
+  const runtime = hooks(); let captured; const calls = []; let current = true;
+  const selection = { identity: userId, warehouseId, signature: 'sig', revision: 1, transitioning: false };
+  const profile = { id: userId, permissions: [P.WAREHOUSE_TASKS_VIEW_OWN, P.WAREHOUSE_TASKS_MANAGE_OWN, P.GOODS_RETURN_REQUESTS_VIEW, P.GOODS_RETURN_REQUESTS_RESTOCK, P.SUPPLIER_RETURNS_VIEW, P.SUPPLIER_RETURNS_DISPATCH] };
+  const work = { taskId, warehouseId, assignedTo: userId, assignmentRequired: true, sourceDocumentId: documentId, documentVersion: 'v1', canComplete: !supplier };
+  let resolveDocument;
+  const document = { id: documentId, warehouseId, version: 'v1', items: [] };
+  const api = {
+    mine: async () => { calls.push('mine'); return work; },
+    customer: async () => { calls.push('customer'); return pending ? new Promise(resolve => { resolveDocument = resolve; }) : document; },
+    supplier: async () => { calls.push('supplier'); return document; },
+    options: async () => { calls.push('options'); return { version: 'v1' }; },
+  };
+  const loadHooks = loader({ react: runtime.react,
+    '@tanstack/react-query': { useQuery: config => { captured = config; return { isFetching: true }; }, useQueryClient: () => ({ getQueryData: () => profile, getQueryState: () => undefined }) },
+    'expo-crypto': { randomUUID }, '@/features/auth/auth.store': { useAuth: { getState: () => ({ signedIn: current }) } },
+    '@/features/warehouse-access/hooks/use-warehouse-access': { useWarehouseAccess: () => ({ ready: true, selection, profile: { data: profile } }) },
+    '@/features/warehouse-access/warehouse-access.store': { useWarehouseSelection: { getState: () => selection } },
+    '@/features/warehouse-access/warehouse-access': { profileQueryKey: ['profile'], warehouseSnapshot: () => ({ activeUser: true, compatible: true, signature: 'sig', identity: userId, warehouses: [{ id: warehouseId }] }) },
+    '@/hooks/use-screen-exit': { useExitProtection() {} }, '@/lib/api': { API_BASE_URL: 'api' },
+    '@/lib/form-draft-storage': { formDraftStorage: {} },
+    '@/lib/api-error': { getApiErrorMessage: error => error.message },
+    'react-hook-form': { useForm: () => ({ control: {}, reset() {} }), useFormState: () => ({ isDirty: false }) },
+    './use-return-command': { useReturnCommand: () => ({ ready: true }) }, '../return-work.api': { returnWorkApi: api },
+  });
+  const { useReturnWork } = loadHooks('src/features/return-work/hooks/use-return-work.ts');
+  runtime.render(() => useReturnWork(supplier, taskId, documentId, fresh, initial === false ? undefined : { ...work, ...initial }));
+  return { calls, work, document, api, run: () => captured.queryFn({ signal: new AbortController().signal }),
+    resolveDocument: () => resolveDocument(document), revoke: () => { current = false; } };
+}
+
+test('opening reuses verified assignment once and starts customer document and placement reads together', async () => {
+  const fixture = returnLoadFixture({ pending: true });
+  const result = fixture.run();
+  assert.deepEqual(fixture.calls, ['customer', 'options']);
+  fixture.resolveDocument(); await result;
+  const refreshed = fixture.run(); await tick();
+  assert.deepEqual(fixture.calls, ['customer', 'options', 'mine', 'customer', 'options']);
+  fixture.resolveDocument(); await refreshed;
+});
+
+test('supplier loading skips placement lookup and stale or recovery openings revalidate assignment', async () => {
+  for (const mode of [{ supplier: true }, { supplier: true, fresh: false }, { supplier: true, initial: false }]) {
+    const fixture = returnLoadFixture(mode); await fixture.run();
+    assert.deepEqual(fixture.calls, mode.fresh === false || mode.initial === false ? ['mine', 'supplier'] : ['supplier']);
+  }
+});
+
+test('opening still rejects changed assignment, document versions and account context', async () => {
+  const reassigned = returnLoadFixture({ initial: { assignedTo: randomUUID() } });
+  await assert.rejects(reassigned.run(), /không còn thuộc/); assert.deepEqual(reassigned.calls, []);
+  const version = returnLoadFixture(); version.api.options = async () => ({ version: 'changed' });
+  await assert.rejects(version.run(), /Phiếu vừa thay đổi/);
+  const context = returnLoadFixture({ pending: true }); const result = context.run();
+  context.revoke(); context.resolveDocument(); await assert.rejects(result, /quyền trả hàng đã thay đổi/);
+});

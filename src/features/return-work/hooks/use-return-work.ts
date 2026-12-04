@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { randomUUID } from 'expo-crypto';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useForm, useFormState } from 'react-hook-form';
 import { useAuth } from '@/features/auth/auth.store';
 import type { UserProfile } from '@/features/auth/auth.types';
@@ -17,7 +17,7 @@ import { nonEmptyDotNetGuidSchema } from '@/lib/dotnet-guid.schema';
 import { taskActionReasonSchema, type TaskActionReasonFormValues } from '@/features/warehouse-task/warehouse-task.schema';
 import { returnWorkApi } from '../return-work.api';
 import { assertCustomerReturn, assertReturnWork, assertSupplierReturn, confirmedReturnData, hasReturnPermissions } from '../return-work';
-import { conditionSchema, returnFormSchema, type ReturnCommand, type ReturnForm } from '../return-work.schema';
+import { conditionSchema, returnFormSchema, type ReturnCommand, type ReturnForm, type ReturnWork } from '../return-work.schema';
 import { useReturnCommand } from './use-return-command';
 
 export function useReturnTask(supplier: boolean, taskId: string) {
@@ -35,7 +35,7 @@ export function useReturnTask(supplier: boolean, taskId: string) {
   return { access, query, canView, validId, contextKey: JSON.stringify([identity, warehouseId, signature, revision, supplier, taskId]) };
 }
 
-export function useReturnWork(supplier: boolean, taskId: string, documentId: string, taskFresh = true) {
+export function useReturnWork(supplier: boolean, taskId: string, documentId: string, taskFresh = true, initialWork?: ReturnWork) {
   const access = useWarehouseAccess(); const client = useQueryClient();
   const { identity, warehouseId, signature, revision } = access.selection;
   const scope = { identity: identity!, warehouseId: warehouseId!, signature: signature!, revision };
@@ -48,19 +48,27 @@ export function useReturnWork(supplier: boolean, taskId: string, documentId: str
       throw new Error('Kho, tài khoản hoặc quyền trả hàng đã thay đổi. Mở lại công việc trước khi tiếp tục.');
   }
   const prefix = ['warehouse', identity, warehouseId, revision, 'return-work', supplier, taskId, documentId];
+  const openingWork = useRef(taskFresh && client.getQueryState(prefix)?.fetchStatus !== 'fetching' ? initialWork : undefined);
   const query = useQuery({ queryKey: prefix, retry: false, staleTime: 0,
     enabled: access.ready && hasReturnPermissions(supplier, access.profile.data),
     queryFn: async ({ signal }) => {
       assertCurrent();
-      const work = assertReturnWork(await returnWorkApi.mine(supplier, taskId, signal), taskId, warehouseId!, access.profile.data!.id);
+      const opening = openingWork.current;
+      openingWork.current = undefined;
+      const work = assertReturnWork(opening ?? await returnWorkApi.mine(supplier, taskId, signal), taskId, warehouseId!, access.profile.data!.id);
       if (work.sourceDocumentId !== documentId) throw new Error('Phiếu nguồn của công việc đã thay đổi.');
-      const document = supplier ? await returnWorkApi.supplier(documentId, signal) : await returnWorkApi.customer(documentId, signal);
-      const options = !supplier && work.canComplete ? await returnWorkApi.options(documentId, signal) : null;
+      const [document, options] = await Promise.all([
+        supplier ? returnWorkApi.supplier(documentId, signal) : returnWorkApi.customer(documentId, signal),
+        !supplier && work.canComplete ? returnWorkApi.options(documentId, signal) : Promise.resolve(null),
+      ]);
       assertCurrent();
       if (document.id !== documentId || work.documentVersion !== document.version || (options && options.version !== document.version) ||
         ('warehouseId' in document && document.warehouseId !== warehouseId)) throw new Error('Phiếu vừa thay đổi. Tải lại trước khi thao tác.');
       return { work, document, options };
     } });
+  useEffect(() => {
+    if (!query.isFetching && (query.data || query.isError)) openingWork.current = undefined;
+  }, [query.isFetching, query.data, query.isError]);
   const [snapshot, setSnapshot] = useState<typeof query.data>(undefined);
   const [confirmation, setConfirmation] = useState<ReturnCommand | null>(null);
   const [reasonAction, setReasonAction] = useState<'Pause' | 'Return' | null>(null);
