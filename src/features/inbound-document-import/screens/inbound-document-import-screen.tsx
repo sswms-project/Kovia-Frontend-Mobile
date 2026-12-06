@@ -34,6 +34,11 @@ function toForm(item: DocumentImport | undefined): ReviewForm {
   const extraction = review.extraction;
   const header = Object.fromEntries(Object.keys(EMPTY_HEADER).map(key =>
     [key, extraction?.[key as keyof ReviewForm['header']]?.value ?? ''])) as ReviewForm['header'];
+  // The server already compares warehouse names without accents and checks the warehouse code.
+  if (header.warehouseName && review.warehouseName && !review.hasWarehouseMismatch &&
+      extraction?.warehouseName?.source !== 'UserEdited') {
+    header.warehouseName = review.warehouseName;
+  }
   return {
     header,
     acknowledgeWarehouseMismatch: review.warehouseMismatchAcknowledged,
@@ -95,14 +100,14 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
 
   const options = useMemo<readonly SelectionOption[]>(() => (task?.lines ?? []).map(line => ({
     value: line.inboundRequestItemId, label: `${line.productSKU} · ${line.productName}`,
-    description: `Còn ${formatQuantity(line.remainingQuantity)} ${line.baseUnitName}`,
+    description: `Còn ${formatQuantity(line.remainingQuantity, 6)} ${line.baseUnitName}`,
   })), [task?.lines]);
-  const lotTracked = useMemo(() => new Map((task?.lines ?? []).map(line => [line.inboundRequestItemId, line.isLotTracked])), [task?.lines]);
+  const requestLines = useMemo(() => new Map((task?.lines ?? []).map(line => [line.inboundRequestItemId, line])), [task?.lines]);
 
   const selectItem = useCallback((index: number, itemId: string) => {
     form.setValue(`lines.${index}.inboundRequestItemId`, itemId, { shouldDirty: true, shouldValidate: true });
-    form.setValue(`lines.${index}.isLotTracked`, lotTracked.get(itemId) ?? false, { shouldDirty: true });
-  }, [form, lotTracked]);
+    form.setValue(`lines.${index}.isLotTracked`, requestLines.get(itemId)?.isLotTracked ?? false, { shouldDirty: true });
+  }, [form, requestLines]);
 
   const content = [styles.content, { backgroundColor: theme.background }];
   const header = <View style={styles.titleBlock}>
@@ -179,7 +184,7 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
         if (!line) return null;
         const itemId = watchedLines?.[index]?.inboundRequestItemId ?? '';
         return <ReviewLineCard index={index} line={line} control={form.control} errors={errors.lines} options={options}
-          isLotTracked={lotTracked.get(itemId) ?? line.isLotTracked} disabled={busy} onSelectItem={selectItem} />;
+          selectedLine={requestLines.get(itemId)} disabled={busy} onSelectItem={selectItem} />;
       }}
     />
   </SafeAreaView>;

@@ -152,20 +152,29 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
   const refs = [];
   let cursor = 0;
   let effects = [];
-  const form = { control: {}, formState: { errors: {}, isDirty: true }, reset() { resets++; }, setValue() {} };
-  const item = { status: 'ReadyForDraft', review: { lines: [{ sourceLineNumber: 1, inboundRequestItemId: 'line-1' }], extraction: {}, canCreateDraft: true } };
-  const context = { canView: true, task: { data: { lines: [{ inboundRequestItemId: 'line-1', productSKU: 'SP01',
-    productName: 'Product', remainingQuantity: 240, baseUnitName: 'Cái', enteredUnitName: 'Thùng' }] } } };
+  let selectedItemId = 'line-1';
+  let resetHeader;
+  const form = { control: {}, formState: { errors: {}, isDirty: true }, reset(values) { resets++; resetHeader = values.header; }, setValue() {} };
+  const item = { status: 'ReadyForDraft', review: { lines: [{ sourceLineNumber: 1, inboundRequestItemId: 'line-1',
+    extractedSku: 'BH-002', extractedProductName: 'Kính bo h trong sut', documentQuantity: 2, remainingQuantity: 0 }],
+    warehouseName: 'Đà Nẵng', hasWarehouseMismatch: false,
+    extraction: { warehouseName: { value: 'Đà Nắng', source: 'AiExtracted' } }, canCreateDraft: true } };
+  const context = { canView: true, task: { data: { lines: [
+    { inboundRequestItemId: 'line-1', productSKU: 'BH-002', productName: 'Kính bảo hộ trong suốt',
+      orderedQuantity: 2, receivedQuantity: 0, remainingQuantity: 2, baseUnitName: 'Cái', enteredUnitName: 'Thùng' },
+    { inboundRequestItemId: 'line-2', productSKU: 'BH-003', productName: 'Mũ bảo hộ công trình',
+      orderedQuantity: 3, receivedQuantity: 0, remainingQuantity: 3, baseUnitName: 'Cái' },
+  ] } } };
   const ocr = { focused: true, key: 'context-1', importId: 'import-1', documentImport: { data: item },
     upload: {}, review: {}, draft: {}, reset() { replacements++; } };
   const jsx = (type, props) => ({ type, props });
   let exit = { async request(action) { confirmations++; await protection().discard(); action(); } };
   const modules = {
-    react: { useCallback: callback => callback, useMemo: callback => callback(),
+    react: { memo: component => component, useCallback: callback => callback, useMemo: callback => callback(),
       useRef: value => refs[cursor++] ??= { current: value }, useEffect: effect => effects.push(effect) },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-hook-form': { useForm: () => form, useFieldArray: () => ({ fields: [] }),
-      useWatch: ({ name }) => name === 'header' ? {} : name === 'lines' ? [] : false },
+      useWatch: ({ name }) => name === 'header' ? {} : name === 'lines' ? [{ inboundRequestItemId: selectedItemId }] : false },
     '@hookform/resolvers/zod': { zodResolver() {} },
     'expo-router': { router: { replace(route) { navigations.push(route); } } },
     'lucide-react-native': {},
@@ -173,6 +182,7 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '@/components/ui/alert-banner': { AlertBanner: 'AlertBanner' },
     '@/components/ui/button': { Button: 'Button' },
+    '@/components/ui/selection-field': {}, '@/components/ui/status-pill': {}, '@/components/ui/text-field': {},
     '@/constants/theme': { FontFamily: {}, Radius: {} },
     '@/features/receiving/hooks/use-receipt-context': { useReceiptContext: () => context },
     '@/hooks/use-screen-exit': { useScreenExit: () => exit, useScreenSubtitle() {}, useExitProtection: read => { protection = read; } },
@@ -183,15 +193,20 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
     '../hooks/use-inbound-document-import': { useInboundDocumentImport: () => ocr },
     '../inbound-document-import.schema': {},
   };
-  const filename = path.join(__dirname, '../src/features/inbound-document-import/screens/inbound-document-import-screen.tsx');
-  const output = ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOptions: {
-    module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-  const module = { exports: {} };
-  vm.runInThisContext(`(function(require,module,exports){${output}\n})`, { filename })(name => {
-    assert.ok(name in modules, `unexpected import ${name}`); return modules[name];
-  }, module, module.exports);
+  const load = file => {
+    const filename = path.join(__dirname, '../src/features/inbound-document-import', file);
+    const output = ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOptions: {
+      module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+    const module = { exports: {} };
+    vm.runInThisContext(`(function(require,module,exports){${output}\n})`, { filename })(name => {
+      assert.ok(name in modules, `unexpected import ${name}`); return modules[name];
+    }, module, module.exports);
+    return module.exports;
+  };
+  const { InboundDocumentImportScreen } = load('screens/inbound-document-import-screen.tsx');
+  const { ReviewLineCard } = load('components/review-line-card.tsx');
   const render = () => { cursor = 0; effects = [];
-    const result = module.exports.InboundDocumentImportScreen({ documentId: 'request-1' });
+    const result = InboundDocumentImportScreen({ documentId: 'request-1' });
     effects.forEach(effect => effect()); return result;
   };
   const tree = render();
@@ -200,7 +215,22 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
   assert.equal(resets, 0, 'background refresh must not discard edited values');
   const list = tree.props.children;
   const rendered = list.props.renderItem({ item: { id: 'line' }, index: 0 });
-  assert.equal(rendered.props.options[0].description, 'Còn 240 Cái');
+  assert.equal(rendered.props.options[0].description, 'Còn 2 Cái');
+  const collect = node => Array.isArray(node) ? node.flatMap(collect) : [node, ...(
+    node?.props?.children === undefined ? [] : collect(node.props.children))];
+  const card = collect(ReviewLineCard(rendered.props));
+  assert.ok(card.includes('Kính bảo hộ trong suốt'));
+  assert.ok(card.includes('Kính bo h trong sut'));
+  const remaining = card.find(node => node?.props?.label === 'Còn theo đơn');
+  assert.equal(remaining.props.value, '2');
+  assert.equal(remaining.props.unit, 'Cái');
+  selectedItemId = 'line-2';
+  const reassigned = collect(ReviewLineCard(render().props.children.props.renderItem({ index: 0 }).props));
+  assert.ok(reassigned.includes('Mũ bảo hộ công trình'));
+  assert.equal(reassigned.find(node => node?.props?.label === 'Còn theo đơn').props.value, '3');
+  selectedItemId = '';
+  const unselected = render().props.children.props.renderItem({ index: 0 });
+  assert.ok(!collect(ReviewLineCard(unselected.props)).some(node => node?.props?.label === 'Còn theo đơn'));
   const footer = list.props.ListFooterComponent;
   const replace = footer.props.children.find(node => node?.props?.label === 'Chọn tệp khác');
   replace.props.onPress(); await Promise.resolve();
@@ -208,6 +238,17 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
   const beforeSwitch = resets;
   ocr.importId = 'import-2'; ocr.documentImport.data = { ...item, id: 'import-2' }; render();
   assert.ok(resets > beforeSwitch, 'a different import must not retain the prior form');
+  assert.equal(resetHeader.warehouseName, 'Đà Nẵng');
+  ocr.importId = 'mismatched-warehouse';
+  ocr.documentImport.data = { ...item, review: { ...item.review, hasWarehouseMismatch: true,
+    extraction: { warehouseName: { value: 'Hà Nội', source: 'AiExtracted' } } } };
+  render();
+  assert.equal(resetHeader.warehouseName, 'Hà Nội');
+  ocr.importId = 'manually-edited-warehouse';
+  ocr.documentImport.data = { ...item, review: { ...item.review,
+    extraction: { warehouseName: { value: 'ĐÀ NẴNG', source: 'UserEdited' } } } };
+  render();
+  assert.equal(resetHeader.warehouseName, 'ĐÀ NẴNG');
   assert.deepEqual(navigations, []);
   form.formState.isDirty = false; ocr.goodsReceiptId = 'receipt-verified-by-hook'; render();
   assert.ok(resets > 0);
