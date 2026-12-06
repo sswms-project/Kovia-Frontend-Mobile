@@ -114,6 +114,16 @@ export const formDraftStorage = {
     if (!resolved && (await readKey(key))?.pending) throw new Error('Chưa thể xóa thông tin lệnh chưa được đối soát.');
     await erase(key);
   }),
+  resolvePending: (scope: string, expected: PendingOperation, assertCurrent: () => void) => serial(async () => {
+    assertCurrent();
+    const key = await digest(scope);
+    const existing = await readKey(key);
+    assertCurrent();
+    if (!existing) return;
+    if (existing.scope !== scope || !existing.pending || JSON.stringify(existing.operation) !== JSON.stringify(expected))
+      throw new Error('Lệnh đang chờ đã thay đổi. Vui lòng kiểm tra lại trước khi đối soát.');
+    await erase(key);
+  }),
   clear: () => {
     epoch++;
     return serial(async () => { for (const key of await index()) await erase(key); await SecureStore.deleteItemAsync(indexKey); });

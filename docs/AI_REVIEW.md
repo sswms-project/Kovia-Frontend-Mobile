@@ -1,3 +1,21 @@
+## 2026-12-06 — Receipt recovery delivery review
+
+Role: Codex implementer and self-review (not independent review). State: APPROVED_FINAL for the scoped code; Android/device acceptance is still pending.
+
+- Re-ran all scripted tests: 345 passed, none failed/skipped. pnpm exec tsc --noEmit and pnpm exec expo lint passed. git diff --check passed.
+- GitNexus detects CRITICAL aggregate scope because useFormDraft is shared by receipt, transfer, stock issue, count and relocation flows. Reviewed direct recovery callers; no confirmed High/Blocker found. Existing API execute/replay behavior remains guarded by scope and pending markers.
+- Paired BE regression selection: 682 passed, 3 existing opt-in SQL tests skipped; 6 new isolated SQL Server resolver/journal-rowversion interleaving tests passed. Deploy BE resolver before Mobile; unsupported servers keep markers and display a message.
+- Acceptance after BE deployment: reopen a blocked receipt, use server reconciliation, reopen the actual server draft, change code, save/reopen and confirm all lines; also test timeout/retry, failed storage, and warehouse/account switch. No claim of live-device acceptance or automatic merge/deployment.
+- FE has no feature changes. Production low-stock initialization was a separate authorized operational action and is not part of these source changes.
+## 2026-12-06 — Receipt draft recovery and pre-dispatch save errors
+
+Branch: `feat/huytv`. Implementer: Codex. State: READY_FOR_CODEX_REVIEW (self-verification).
+
+- Receipt edits no longer freeze or claim an uncertain server result when local recovery/metadata preparation fails before the API call. Actual uncertain requests keep their original payload and command identity.
+- Shared draft recovery exposes checking, choice, pending, error and ready states; receipt forms disable input/save during recovery and offer an in-form retry to reopen the recovery choice or retry a device read. Superseded recovery callbacks cannot restore values. Failed local draft removal remains blocked until it succeeds.
+- Pending markers now have an explicit “Đối soát với máy chủ” action for receipt create/update/submit only. It calls the BE resolver with the original command identity; clears only the matching local marker after a successful response; closes the editor and reloads the resolved receipt. A timeout, unsupported BE, scope transition or changed marker keeps recovery blocked. No silent data reset.
+- Validation: 345/345 scripted Mobile tests, TypeScript, Expo lint and diff checks. Device acceptance remains for the user: open an existing receipt draft, resolve local recovery if shown, edit its code and save, then reopen and verify code/lines. Requires the paired BE resolver deployment before device acceptance. No FE/AI-Service changes or deployed database writes. No commit/push requested.
+
 # Mobile operational workflows — 20/10/2026
 
 ## 2026-11-25 — PR #61 review fix MOB-01 (Claude implementer)
