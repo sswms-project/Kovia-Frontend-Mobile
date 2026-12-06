@@ -451,11 +451,11 @@ test('submit keeps the receipt selected before the completed receiving task disa
   assert.deepEqual(events, [['clear'], ['refresh', 'submitted-receipt']]);
 });
 
-function editorFixture(receipt = null, apiOverrides = {}) {
+function editorFixture(receipt = null, apiOverrides = {}, draftOverrides = {}) {
   const runtime = hooks();
   const suggestion = { data: undefined, isFetching: false, isError: false };
   let values = { receiptCode: '', lines: [] };
-  let queryOptions;
+  let queryOptions; let draftOptions;
   const calls = [];
   const mutation = { reset() { this.error = null; this.variables = undefined; }, isPending: false };
   const form = {
@@ -488,7 +488,7 @@ function editorFixture(receipt = null, apiOverrides = {}) {
       },
     },
     'react-hook-form': { useForm: () => form, useFieldArray: () => ({}) },
-    '@/hooks/use-form-draft': { useFormDraft: () => ({ beforeSubmit: async () => {}, recordResult: async () => {}, clear: async () => {}, afterRejectedSubmit: async () => {} }) },
+    '@/hooks/use-form-draft': { useFormDraft: options => { draftOptions = options; return { recovery: { status: 'ready' }, beforeSubmit: async () => {}, recordResult: async () => {}, clear: async () => {}, afterRejectedSubmit: async () => {}, ...draftOverrides }; } },
     '@/config/permission-codes': { P: { GOODS_RECEIPTS_CREATE: 'goods-receipts:create', GOODS_RECEIPTS_SUBMIT: 'goods-receipts:submit' } },
     '@/lib/api': { ApiError: class extends Error {} },
     '@/lib/api-error': { logApiError() {}, isApiErrorResponse: value => typeof value?.statusCode === 'number' && typeof value?.message === 'string' },
@@ -504,7 +504,7 @@ function editorFixture(receipt = null, apiOverrides = {}) {
     } },
     '../receiving.schema': {},
   });
-  return { form, suggestion, context, calls, mutation, options: () => queryOptions,
+  return { form, suggestion, context, calls, mutation, options: () => queryOptions, draftOptions: () => draftOptions,
     render: () => runtime.render(() => useReceiptEditor(context)) };
 }
 
@@ -1042,4 +1042,41 @@ test('single-code scanner stays open for rejected lookup and closes only for an 
   accept = true;
   assert.equal(await render().find(node => node.type === 'ScannerScreen').props.onScan('SLOT'), true);
   assert.equal(render().some(node => node.type === 'ScannerScreen'), false); assert.equal(closed, 1);
+});
+
+
+test('receipt recovery/storage failures before dispatch never freeze the editor or send an update', async () => {
+  let blocked = true;
+  const f = editorFixture({ id: 'receipt', version: 'v1', receiptCode: 'PNK000003' }, {}, {
+    beforeSubmit: async () => { if (blocked) throw new Error('draft recovery not ready'); },
+  });
+  f.render().begin();
+  f.form.setValue('receiptCode', 'PNK000004');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await f.render().save();
+    assert.equal(f.render().frozen, false);
+    assert.equal(f.calls.filter(call => call[0] === 'update').length, 0);
+    assert.equal(f.form.getValues('receiptCode'), 'PNK000004');
+  }
+  blocked = false;
+  await f.render().save();
+  assert.equal(f.calls.filter(call => call[0] === 'update').length, 1);
+  assert.equal(f.calls.find(call => call[0] === 'update')[2].receiptCode, 'PNK000004');
+});
+
+
+test('receipt reconciliation reopens the exact server result without resending save or submit payloads', async () => {
+  let f;
+  const pending = { operation: 'UpdateReceipt', commandId: 'old-command', documentId: 'document', receiptId: 'receipt', expectedVersion: 'AQ==', fingerprint: 'old' };
+  const resolutions = [];
+  f = editorFixture({ id: 'receipt', version: 'v1', receiptCode: 'GR-ORIGINAL' }, {
+    resolvePending: async (body, guard) => { guard(); resolutions.push(body); return 'receipt'; },
+  }, { reconcilePending: async () => { await f.draftOptions().reconcilePending(pending); return true; } });
+  f.render().begin();
+  await f.render().resolveDraftPending();
+  assert.equal(resolutions.length, 1); assert.equal(resolutions[0].commandId, 'old-command');
+  assert.equal(resolutions[0].inboundRequestId, 'document');
+  assert.equal(f.calls.filter(call => ['create', 'update', 'submit'].includes(call[0])).length, 0);
+  assert.ok(f.calls.some(call => call[0] === 'remember' && call[1] === 'receipt'));
+  assert.equal(f.render().target, null);
 });
