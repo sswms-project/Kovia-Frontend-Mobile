@@ -31,7 +31,7 @@ function fixture() {
   const client = new QueryClient();
   const context = { client, contextKey: 'warehouse-1:request-1', documentId: 'request-1', prefix: ['warehouse-1'],
     scope: { warehouseId: 'warehouse-1' }, task: { data: { activeDocumentImportId: 'import-1' } },
-    assertCurrent() {}, rememberReceipt: id => remembered.push(id), refresh: async () => undefined };
+    assertCurrent() {}, permission: () => true, rememberReceipt: id => remembered.push(id), refresh: async () => undefined };
   client.setQueryData(['warehouse-1', 'task', 'request-1'], context.task.data);
   const modules = {
     react: {
@@ -52,6 +52,7 @@ function fixture() {
     'sonner-native': { toast: { error() {}, warning() {}, success() {} } },
     '@/config/permission-codes': { P: { GOODS_RECEIPTS_CREATE: 'create' } },
     '@/features/auth/auth.store': { useAuth: auth },
+    '@/features/receiving/receiving.api': { receivingApi: { nextCode: async () => 'PNH000001' } },
     'expo-router/react-navigation': { useIsFocused: () => focused },
     '@/hooks/use-screen-exit': { useScreenExit: () => ({ capture: () => { const generation = exitGeneration; return () => mounted && generation === exitGeneration; } }) },
     '@/lib/logger': { logger: { warn() {} } },
@@ -153,25 +154,29 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
   let cursor = 0;
   let effects = [];
   let selectedItemId = 'line-1';
+  const completions = [];
   let resetHeader;
-  const form = { control: {}, formState: { errors: {}, isDirty: true }, reset(values) { resets++; resetHeader = values.header; }, setValue() {} };
+  const form = { control: {}, formState: { errors: {}, isDirty: true }, reset(values) { resets++; resetHeader = values.header; }, setValue() {},
+    handleSubmit: callback => () => callback({ lines: [{ confirmedQuantity: '2', damagedQuantity: '0' }] }) };
   const item = { status: 'ReadyForDraft', review: { lines: [{ sourceLineNumber: 1, inboundRequestItemId: 'line-1',
     extractedSku: 'BH-002', extractedProductName: 'Kính bo h trong sut', documentQuantity: 2, remainingQuantity: 0 }],
     warehouseName: 'Đà Nẵng', hasWarehouseMismatch: false,
     extraction: { warehouseName: { value: 'Đà Nắng', source: 'AiExtracted' } }, canCreateDraft: true } };
-  const context = { canView: true, task: { data: { lines: [
+  const context = { canView: true, receipt: {}, permission: () => true, task: { data: { lines: [
     { inboundRequestItemId: 'line-1', productSKU: 'BH-002', productName: 'Kính bảo hộ trong suốt',
       orderedQuantity: 2, receivedQuantity: 0, remainingQuantity: 2, baseUnitName: 'Cái', enteredUnitName: 'Thùng' },
     { inboundRequestItemId: 'line-2', productSKU: 'BH-003', productName: 'Mũ bảo hộ công trình',
       orderedQuantity: 3, receivedQuantity: 0, remainingQuantity: 3, baseUnitName: 'Cái' },
   ] } } };
   const ocr = { focused: true, key: 'context-1', importId: 'import-1', documentImport: { data: item },
-    upload: {}, review: {}, draft: {}, reset() { replacements++; } };
+    upload: {}, review: {}, draft: {}, codeSuggestion: { data: 'PNH000001' }, reset() { replacements++; } };
+  const completion = { checking: false, pending: false, busy: false, done: false, complete: async value => { completions.push(value); } };
   const jsx = (type, props) => ({ type, props });
   let exit = { async request(action) { confirmations++; await protection().discard(); action(); } };
   const modules = {
     react: { memo: component => component, useCallback: callback => callback, useMemo: callback => callback(),
-      useRef: value => refs[cursor++] ??= { current: value }, useEffect: effect => effects.push(effect) },
+      useRef: value => refs[cursor++] ??= { current: value }, useEffect: effect => effects.push(effect),
+      useState: value => { const i = cursor++; if (!(i in refs)) refs[i] = value; return [refs[i], next => { refs[i] = next; }]; } },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-hook-form': { useForm: () => form, useFieldArray: () => ({ fields: [] }),
       useWatch: ({ name }) => name === 'header' ? {} : name === 'lines' ? [{ inboundRequestItemId: selectedItemId }] : false },
@@ -182,7 +187,14 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '@/components/ui/alert-banner': { AlertBanner: 'AlertBanner' },
     '@/components/ui/button': { Button: 'Button' },
-    '@/components/ui/selection-field': {}, '@/components/ui/status-pill': {}, '@/components/ui/text-field': {},
+    '@/config/permission-codes': { P: {} },
+    '@/features/receiving/hooks/use-receiving-locations': { useReceivingLocations: () => ({ query: {} }) },
+    '@/features/receiving/hooks/use-refusal-evidence': { useRefusalEvidence: () => ({ files: [] }) },
+    '@/features/receiving/components/receipt-workspace/location-picker': { LocationPicker: 'LocationPicker' },
+    '@/features/receiving/components/receipt-workspace/refusal-evidence-panel': { RefusalEvidencePanel: 'RefusalEvidencePanel' },
+    '@/features/receiving/receiving': { receivingStagingLabel: value => value },
+    '@/components/ui/selection-field': {}, '@/components/ui/status-pill': {}, '@/components/ui/text-field': { TextField: 'TextField' },
+    '@/features/receiving/receiving.schema': { createReceiptFormSchema: { shape: { receiptCode: require('zod').z.string().trim().min(1).max(100).transform(value => value.toUpperCase()) } } },
     '@/constants/theme': { FontFamily: {}, Radius: {} },
     '@/features/receiving/hooks/use-receipt-context': { useReceiptContext: () => context },
     '@/hooks/use-screen-exit': { useScreenExit: () => exit, useScreenSubtitle() {}, useExitProtection: read => { protection = read; } },
@@ -191,6 +203,7 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
     '../components/document-import-panels': { HEADER_KEYS: [], HEADER_ROWS: {} },
     '../components/review-line-card': { ReviewLineCard: 'ReviewLineCard' },
     '../hooks/use-inbound-document-import': { useInboundDocumentImport: () => ocr },
+    '../hooks/use-complete-ocr-receipt': { useCompleteOcrReceipt: () => completion },
     '../inbound-document-import.schema': {},
   };
   const load = file => {
@@ -218,6 +231,19 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
   assert.equal(rendered.props.options[0].description, 'Còn 2 Cái');
   const collect = node => Array.isArray(node) ? node.flatMap(collect) : [node, ...(
     node?.props?.children === undefined ? [] : collect(node.props.children))];
+  const codeInput = () => collect(render().props.children.props.ListFooterComponent).find(node => node?.props?.label === 'Mã phiếu nhận');
+  assert.equal(codeInput().props.value, 'PNH000001');
+  codeInput().props.onChangeText('ABC000015');
+  ocr.codeSuggestion.data = 'PNH000099';
+  assert.equal(codeInput().props.value, 'ABC000015', 'a background suggestion cannot replace the staff-entered receipt code');
+  const footerNodes = () => collect(render().props.children.props.ListFooterComponent);
+  footerNodes().find(node => node?.props?.label === 'Lưu và tạo nháp').props.onPress();
+  footerNodes().find(node => node?.props?.label === 'Lưu và gửi duyệt').props.onPress();
+  assert.deepEqual(completions.map(value => [value.submit, value.receiptCode]), [[false, 'ABC000015'], [true, 'ABC000015']]);
+  completion.busy = true; assert.equal(codeInput().props.editable, false); completion.busy = false;
+  context.permission = () => false;
+  assert.ok(!footerNodes().some(node => node?.props?.label === 'Lưu và gửi duyệt'));
+  context.permission = () => true;
   const card = collect(ReviewLineCard(rendered.props));
   assert.ok(card.includes('Kính bảo hộ trong suốt'));
   assert.ok(card.includes('Kính bo h trong sut'));
@@ -252,7 +278,12 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
   assert.deepEqual(navigations, []);
   form.formState.isDirty = false; ocr.goodsReceiptId = 'receipt-verified-by-hook'; render();
   assert.ok(resets > 0);
+  context.receipt.data = { id: 'receipt-verified-by-hook', receiptCode: 'PNH000007' };
+  assert.equal(codeInput().props.value, 'PNH000007', 'resume shows the actual saved receipt code, not the next suggestion');
+  assert.deepEqual(navigations, [], 'creation alone must not navigate away before submit completes');
+  completion.done = true; render();
   assert.deepEqual(navigations, [{ pathname: '/(account)/receiving/[id]', params: { id: 'request-1' } }]);
+  completion.done = false;
   ocr.goodsReceiptId = null;
   let retries = 0; ocr.reviewNeedsRefresh = true; ocr.refreshReview = async () => { retries++; };
   render().props.children.props.ListFooterComponent.props.children.find(node => node?.props?.label === 'Tải lại kết quả kiểm tra').props.onPress();
