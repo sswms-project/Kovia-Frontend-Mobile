@@ -27,6 +27,7 @@ import { useReceiptExecution } from '../hooks/use-receipt-execution';
 import { useReceivingLocations } from '../hooks/use-receiving-locations';
 import { useRefusalEvidence } from '../hooks/use-refusal-evidence';
 import type { Receipt } from '../receiving.schema';
+import { receivingStagingLabel } from '../receiving';
 
 interface ReceivingScreenProps { readonly documentId: string; readonly mode: 'receiving' | 'putaway' }
 const STATUS_LABELS: Readonly<Record<string, string>> = {
@@ -145,7 +146,7 @@ export function ReceivingScreen({ documentId, mode }: ReceivingScreenProps) {
                   style={({ pressed }) => [styles.picker, { borderColor: theme.border, backgroundColor: theme.backgroundElement }, (busy || pressed) && styles.dim]}>
                   <MapPin size={18} color={locations.selected ? theme.primary : theme.textSecondary} />
                   <Text style={[styles.pickerText, { color: locations.selected ? theme.text : theme.textSecondary }]} numberOfLines={2}>
-                    {locations.selected?.displayPath ?? (locations.query.isFetching ? 'Đang tải điểm chờ nhận…' : 'Chạm để chọn vị trí tại khu chờ cất hàng')}</Text>
+                    {locations.selected ? receivingStagingLabel(locations.selected.displayPath) : (locations.query.isFetching ? 'Đang tải điểm chờ nhận…' : 'Chạm để chọn vị trí tại khu chờ cất hàng')}</Text>
                   <ChevronRight size={18} color={theme.textSecondary} />
                 </Pressable>
                 {locations.query.isError && <AlertBanner title="Chưa tải được vị trí nhận hàng."

@@ -42,6 +42,23 @@ test('receipt evidence lists enforce separate, unique and bounded IDs before sub
   assert.equal(schema.submitReceiptCommandSchema.safeParse({ ...body, documentEvidenceIds: [photo], refusalEvidenceIds: [photo] }).success, false);
 });
 const logic = load('src/features/receiving/receiving.ts');
+test('OCR draft sends the edited normalized receipt code and rejects invalid codes before POST', async () => {
+  const calls = [];
+  const receipt = randomUUID();
+  const apiLoader = sourceLoader({ '@/lib/api': {
+    api: { post: async (url, body) => { calls.push({ url, body }); return { data: receipt }; } },
+    unwrap: response => response.data,
+  } });
+  const { inboundDocumentImportApi } = apiLoader('src/features/inbound-document-import/inbound-document-import.api.ts');
+  const importId = randomUUID();
+  assert.equal(await inboundDocumentImportApi.createDraftReceipt(importId, () => {}, ' abc000015 '), receipt);
+  assert.deepEqual(calls[0], { url: `/inbound-document-imports/${importId}/draft-receipt`, body: { receiptCode: 'ABC000015' } });
+  await assert.rejects(inboundDocumentImportApi.createDraftReceipt(importId, () => {}, '  '));
+  await assert.rejects(inboundDocumentImportApi.createDraftReceipt(importId, () => {}, 'A'.repeat(101)));
+  assert.equal(calls.length, 1);
+  await inboundDocumentImportApi.createDraftReceipt(importId, () => {});
+  assert.deepEqual(calls[1].body, {}, 'legacy callers can omit the code and let BE suggest it');
+});
 const { P } = load('src/config/permission-codes.ts');
 const { warehouseSnapshot } = load('src/features/warehouse-access/warehouse-access.ts');
 const warehouseId = '11111111-1111-1111-1111-111111111111';

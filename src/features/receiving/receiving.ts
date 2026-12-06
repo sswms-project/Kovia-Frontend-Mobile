@@ -6,6 +6,9 @@ import { warehouseSnapshot } from '@/features/warehouse-access/warehouse-access'
 import type { PutAwayForm, Receipt, ReceiptForm, ReceivingTask } from './receiving.schema';
 
 export { warehouseCommand as receiptCommand, type WarehouseCommandMemory as ReceiptCommandMemory } from '@/lib/warehouse-command';
+export function receivingStagingLabel(displayPath: string) {
+  return displayPath.split(' / ')[0].trim().replace(/\s*·\s*/, ' - ');
+}
 export function assertReceivingContext(scope: TaskScope, profile: UserProfile | undefined, signedIn: boolean, permission: PermissionCode) {
   const snapshot = profile ? warehouseSnapshot(profile) : null;
   if (!signedIn || !snapshot?.activeUser || !snapshot.compatible || snapshot.identity !== scope.identity ||
