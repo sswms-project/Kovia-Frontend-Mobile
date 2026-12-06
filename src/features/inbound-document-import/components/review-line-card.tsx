@@ -6,7 +6,9 @@ import { SelectionField, type SelectionOption } from '@/components/ui/selection-
 import { StatusPill, type PillTone } from '@/components/ui/status-pill';
 import { TextField } from '@/components/ui/text-field';
 import { FontFamily, Radius } from '@/constants/theme';
+import type { ReceivingTask } from '@/features/receiving/receiving.schema';
 import { useTheme } from '@/hooks/use-theme';
+import { formatQuantity } from '@/lib/number-format';
 
 import type { DocumentReviewLine, ReviewForm } from '../inbound-document-import.schema';
 
@@ -21,17 +23,22 @@ interface ReviewLineCardProps {
   readonly control: Control<ReviewForm>;
   readonly errors?: FieldErrors<ReviewForm>['lines'];
   readonly options: readonly SelectionOption[];
-  readonly isLotTracked: boolean;
+  readonly selectedLine?: ReceivingTask['lines'][number];
   readonly disabled: boolean;
   readonly onSelectItem: (index: number, itemId: string) => void;
 }
 
-function ReviewLineCardBase({ index, line, control, errors, options, isLotTracked, disabled, onSelectItem }: ReviewLineCardProps) {
+function ReviewLineCardBase({ index, line, control, errors, options, selectedLine, disabled, onSelectItem }: ReviewLineCardProps) {
   const theme = useTheme();
   const lineErrors = errors?.[index];
   const status = STATUS[line.status] ?? { label: 'Cần xử lý', tone: 'danger' as const };
-  const name = line.extractedProductName || line.extractedSku;
-  const kicker = [`Dòng ${line.sourceLineNumber}`, line.extractedProductName ? line.extractedSku : null].filter(Boolean).join(' · ');
+  const name = selectedLine?.productName || line.extractedProductName || line.extractedSku;
+  const sku = selectedLine?.productSKU ?? (line.extractedProductName ? line.extractedSku : null);
+  const kicker = [`Dòng ${line.sourceLineNumber}`, sku].filter(Boolean).join(' · ');
+  const ocrDifferences = selectedLine ? [
+    line.extractedSku !== selectedLine.productSKU ? line.extractedSku : null,
+    line.extractedProductName !== selectedLine.productName ? line.extractedProductName : null,
+  ].filter(Boolean).join(' · ') : '';
   return <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
     <View style={styles.top}>
       <Text style={[styles.kicker, { color: theme.textSecondary }]} numberOfLines={1}>{kicker}</Text>
@@ -41,12 +48,13 @@ function ReviewLineCardBase({ index, line, control, errors, options, isLotTracke
       </View>
     </View>
     <Text style={[styles.title, { color: name ? theme.text : theme.textSecondary }]}>{name || 'AI không đọc được tên hàng'}</Text>
+    {ocrDifferences ? <Text style={[styles.caption, { color: theme.textSecondary }]}>OCR đọc được: {ocrDifferences}</Text> : null}
     <View style={[styles.compare, { backgroundColor: theme.backgroundElement }]}>
       <Stat label="Trên phiếu" value={line.documentQuantity === null ? '—' : String(line.documentQuantity)} unit={line.extractedUnitOfMeasure} />
-      {line.orderedQuantity !== null ? <>
+      {selectedLine ? <>
         <View style={[styles.divider, { backgroundColor: theme.border }]} />
-        <Stat label="Còn theo đơn" value={String(line.remainingQuantity ?? 0)} unit={line.unitName}
-          detail={`Đặt ${line.orderedQuantity} · đã nhận ${line.previouslyReceivedQuantity ?? 0}`} />
+        <Stat label="Còn theo đơn" value={formatQuantity(selectedLine.remainingQuantity, 6)} unit={selectedLine.baseUnitName}
+          detail={`Đặt ${formatQuantity(selectedLine.orderedQuantity, 6)} · đã nhận ${formatQuantity(selectedLine.receivedQuantity, 6)}`} />
       </> : null}
     </View>
     <Controller control={control} name={`lines.${index}.inboundRequestItemId`} render={({ field }) => <View style={styles.field}>
@@ -68,7 +76,7 @@ function ReviewLineCardBase({ index, line, control, errors, options, isLotTracke
     <Controller control={control} name={`lines.${index}.exceptionReason`} render={({ field }) => <TextField label="Lý do ngoại lệ"
       value={field.value} onChangeText={field.onChange} onBlur={field.onBlur} editable={!disabled} placeholder="Bắt buộc khi có hàng hỏng"
       error={lineErrors?.exceptionReason?.message} />} />
-    {isLotTracked ? <View style={[styles.section, { borderTopColor: theme.border }]}>
+    {selectedLine?.isLotTracked ? <View style={[styles.section, { borderTopColor: theme.border }]}>
       <Text style={[styles.sectionLabel, { color: theme.textSecondary }]}>Thông tin lô</Text>
       <Controller control={control} name={`lines.${index}.lotNumber`} render={({ field }) => <TextField label="Số lô"
         value={field.value} onChangeText={field.onChange} onBlur={field.onBlur} editable={!disabled} autoCapitalize="characters"
