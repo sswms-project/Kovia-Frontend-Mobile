@@ -3,6 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useFieldArray, useForm } from 'react-hook-form';
 import { useFormDraft } from '@/hooks/use-form-draft';
+import type { PendingOperation } from '@/lib/form-draft-storage';
 
 import { P } from '@/config/permission-codes';
 import { ApiError } from '@/lib/api';
@@ -29,6 +30,7 @@ export function useReceiptEditor(context: ReceiptContext, evidence?: { documents
   const session = useRef(0);
   const codeEdited = useRef(false);
   const codeApplied = useRef<typeof target>(null);
+  const reconciledReceipt = useRef<string | null>(null);
   const savedReceipt = useRef<{ key: string; id: string } | null>(null);
   const submitCommand = useRef<ReceiptCommandMemory | null>(null);
   const submitSnapshot = useRef<{ id: string; body: ReceiptSubmission & { expectedVersion: string; commandId: string } } | null>(null);
@@ -52,7 +54,20 @@ export function useReceiptEditor(context: ReceiptContext, evidence?: { documents
     codeApplied.current = target;
     form.setValue('receiptCode', codeSuggestion.data, { shouldValidate: form.formState.isSubmitted });
   }, [visible, target, codeSuggestion.data, codeSuggestion.isFetching, codeSuggestion.isError, form]);
-  const draft = useFormDraft({ form, feature: 'receipt', documentId: context.documentId, lineId: target?.receiptId ?? 'new', version: target?.version,
+  async function reconcilePending(operation: PendingOperation) {
+    const original = target;
+    if (!original || original.key !== context.contextKey || operation.documentId !== context.documentId ||
+      (operation.operation !== 'CreateReceipt' && operation.operation !== 'UpdateReceipt' && operation.operation !== 'SubmitReceipt'))
+      throw new Error('Lệnh đang chờ không thuộc luồng lập phiếu nhận này. Vui lòng nhờ quản lý đối soát.');
+    const guard = () => context.assertCurrent(P.GOODS_RECEIPTS_CREATE);
+    const id = await receivingApi.resolvePending({
+      commandId: operation.commandId, operation: operation.operation,
+      inboundRequestId: context.documentId, expectedVersion: operation.expectedVersion,
+      ...(operation.operation !== 'CreateReceipt' && operation.receiptId ? { receiptId: operation.receiptId } : {}),
+    }, guard);
+    reconciledReceipt.current = id;
+  }
+  const draft = useFormDraft({ reconcilePending, form, feature: 'receipt', documentId: context.documentId, lineId: target?.receiptId ?? 'new', version: target?.version,
     enabled: visible && context.permission(P.GOODS_RECEIPTS_CREATE), assertCurrent: () => {
       context.assertCurrent(P.GOODS_RECEIPTS_CREATE);
       const currentVersion = target?.receiptId ? context.receipt.data?.version : context.task.data?.version;
@@ -84,22 +99,28 @@ export function useReceiptEditor(context: ReceiptContext, evidence?: { documents
       let id = savedReceipt.current?.key === original.key ? savedReceipt.current.id : null;
       if (!id) {
         setFrozen(true);
+        let dispatched = false;
         try {
           if (original.receiptId) {
             const body = { ...values, expectedVersion: original.version };
             command.current = receiptCommand(command.current, { receiptId: original.receiptId, ...body });
             await draft.beforeSubmit({ operation: 'UpdateReceipt', ...command.current, expectedVersion: original.version, documentId: context.documentId, receiptId: original.receiptId });
+            dispatched = true;
             await receivingApi.update(original.receiptId, { ...body, commandId: command.current.commandId }, assertCurrentContext);
             id = original.receiptId;
           } else {
             const body = { ...values, inboundRequestId: context.documentId, expectedInboundVersion: original.version };
             command.current = receiptCommand(command.current, body);
             await draft.beforeSubmit({ operation: 'CreateReceipt', ...command.current, expectedVersion: original.version, documentId: context.documentId });
+            dispatched = true;
             id = await receivingApi.create({ ...body, commandId: command.current.commandId }, assertCurrentContext);
           }
           uncertainSave.current = false;
         } catch (failure) {
-          if (!uncertainSave.current && isApiErrorResponse(failure) && [400, 422].includes(failure.statusCode)) {
+          if (!dispatched && !uncertainSave.current) {
+            // No request left the editor: recovery/storage failures must not freeze editable input.
+            command.current = null; setFrozen(false);
+          } else if (!uncertainSave.current && isApiErrorResponse(failure) && [400, 422].includes(failure.statusCode)) {
             await draft.afterRejectedSubmit();
             command.current = null; setFrozen(false);
           } else uncertainSave.current = true;
@@ -203,6 +224,18 @@ export function useReceiptEditor(context: ReceiptContext, evidence?: { documents
   } }
   return { form, fields, target: visible ? target : null, mutation, discard, setDiscard, begin, addLine, save, close,
     codeSuggestion, markCodeEdited: () => { codeEdited.current = true; },
-    frozen, savedNotice,
+    frozen, savedNotice, draftRecovery: draft.recovery, retryDraftRecovery: draft.retryRecovery,
+    resolveDraftPending: async () => {
+      const original = target;
+      if (!original || original.key !== context.contextKey || lock.current || frozen) return;
+      reconciledReceipt.current = null;
+      if (!await draft.reconcilePending()) return;
+      try { context.assertCurrent(P.GOODS_RECEIPTS_CREATE); } catch { return; }
+      context.rememberReceipt(reconciledReceipt.current ?? original.receiptId);
+      savedReceipt.current = null; command.current = null; submitCommand.current = null; submitSnapshot.current = null;
+      uncertainSave.current = false; uncertainSubmit.current = false;
+      setTarget(null); setFrozen(false); setSavedNotice(null); mutation.reset();
+      await context.refreshWarehouse().catch(logApiError);
+    },
     discardChanges: () => { if (!lock.current) { void draft.discardAndClose(() => { setDiscard(false); setTarget(null); form.reset(); }); } } };
 }

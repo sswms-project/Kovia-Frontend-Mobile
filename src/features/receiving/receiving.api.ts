@@ -1,7 +1,7 @@
 import type { AxiosRequestConfig } from 'axios';
 import { z } from 'zod';
 
-import { api, unwrap, type ApiResponse } from '@/lib/api';
+import { ApiError, api, unwrap, type ApiResponse } from '@/lib/api';
 import { nonEmptyDotNetGuidSchema } from '@/lib/dotnet-guid.schema';
 
 import { assertReceiptScope, assertReceivingTask } from './receiving';
@@ -17,7 +17,28 @@ function normalizeLines<T extends { lines: z.infer<typeof createReceiptCommandSc
     manufacturedDate: line.manufacturedDate || null, expiryDate: line.expiryDate || null,
   })) };
 }
+const resolvePendingSchema = z.object({
+  commandId: guid, inboundRequestId: guid, operation: z.enum(['CreateReceipt', 'UpdateReceipt', 'SubmitReceipt']),
+  expectedVersion: z.string().min(1).max(64).regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/), receiptId: guid.optional(),
+}).superRefine((input, context) => {
+  if (input.operation !== 'CreateReceipt' && !input.receiptId)
+    context.addIssue({ code: 'custom', path: ['receiptId'], message: 'Thiếu phiếu nhận hàng cần đối soát.' });
+});
 export const receivingApi = {
+  resolvePending: async (input: z.infer<typeof resolvePendingSchema>, assertCurrentContext: () => void) => {
+    const body = resolvePendingSchema.parse(input);
+    assertCurrentContext();
+    try {
+      const result = z.uuid().parse(unwrap(await api.post<ApiResponse<unknown>>(
+        `/goods-receipts/pending-commands/${body.commandId}/resolve`, body, guarded(assertCurrentContext))));
+      assertCurrentContext();
+      return result === '00000000-0000-0000-0000-000000000000' ? null : guid.parse(result);
+    } catch (failure) {
+      if (failure instanceof ApiError && [404, 405].includes(failure.statusCode))
+        throw new Error('Máy chủ chưa hỗ trợ đối soát thao tác này hoặc phiếu không còn trong phạm vi truy cập. Cần cập nhật BE và kiểm tra quyền; dấu chờ vẫn được giữ.');
+      throw failure;
+    }
+  },
   layout: async (warehouseId: string, signal?: AbortSignal) => {
     guid.parse(warehouseId);
     return putAwayLayoutSchema.parse(unwrap(await api.get<ApiResponse<unknown>>(`/warehouses/${warehouseId}/layout`, { signal })));

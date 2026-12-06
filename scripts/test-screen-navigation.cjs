@@ -355,7 +355,7 @@ function draftFixture(store = storageFixture(), extraOptions = {}) {
     'react-native': { Alert: { alert: (title, message, buttons) => alerts.push({ title, message, buttons }) }, AppState: { addEventListener: () => ({ remove() {} }) } },
     'sonner-native': { toast: { error() {}, success() {} } },
     '@/features/auth/auth.store': { useAuth: { getState: () => session } },
-    '@/features/warehouse-access/warehouse-access.store': { useWarehouseSelection: Object.assign(() => selection, { getState: () => selection }) },
+    '@/features/warehouse-access/warehouse-access.store': { useWarehouseSelection: Object.assign(() => ({ ...selection }), { getState: () => selection }) },
     '@/lib/api': { API_BASE_URL: 'api' }, '@/lib/api-error': { WorkflowBlockedError: load('src/lib/api-error.ts', { './logger': { logger: {} } }).WorkflowBlockedError, getApiErrorMessage: failure => failure.message,
       isApiErrorResponse: failure => typeof failure?.statusCode === 'number' && typeof failure?.message === 'string' },
     '@/lib/form-draft-storage': { formDraftStorage: store.storage }, './use-screen-exit': { useExitProtection: read => { protection = read; } },
@@ -1485,4 +1485,142 @@ test('proof loss while durable command preparation waits rejects before POST and
  const sending=f.render().submit();await tick();f.events.change('background');f.render();resolve();await sending;
  assert.equal(f.requests.length,0);assert.equal(released,true);assert.equal(f.render().pending,false);assert.equal(f.render().rows.length,1);
  }finally{f.cleanup();}
+});
+
+
+test('draft read errors can be retried in place without discarding edited receipt data', async () => {
+  const store = storageFixture();
+  const read = store.storage.read;
+  let fail = true;
+  store.storage.read = (...args) => fail ? Promise.reject(new Error('device read failed')) : read(...args);
+  const f = draftFixture(store);
+  try {
+    assert.equal(f.render().recovery.status, 'checking');
+    await tick();
+    assert.equal(f.render().recovery.status, 'error');
+    await assert.rejects(f.render().beforeSubmit(command), /Đang kiểm tra bản nháp/);
+    fail = false;
+    f.render().retryRecovery();
+    assert.equal(f.render().recovery.status, 'checking');
+    await tick();
+    assert.equal(f.render().recovery.status, 'ready');
+    assert.equal(f.form.getValues().receiptCode, 'PN001');
+    await f.render().beforeSubmit(command);
+    await f.render().clear(true);
+  } finally { f.cleanup(); }
+});
+
+test('retry reopens a restore choice and callbacks from the previous check cannot restore values', async () => {
+  const store = storageFixture();
+  await store.storage.write({ scope: scope(), version: 'v1', pending: false, values: { receiptCode: 'OLD' } }, () => {});
+  const f = draftFixture(store);
+  try {
+    f.render(); await tick();
+    assert.equal(f.render().recovery.status, 'choice');
+    const oldChoice = f.alerts[0].buttons.find(button => button.text === 'Khôi phục');
+    f.render().retryRecovery();
+    oldChoice.onPress();
+    assert.equal(f.form.getValues().receiptCode, 'PN001');
+    f.render(); await tick();
+    assert.equal(f.alerts.length, 2);
+    f.alerts[1].buttons.find(button => button.text === 'Khôi phục').onPress();
+    assert.equal(f.render().recovery.status, 'ready');
+    assert.equal(f.form.getValues().receiptCode, 'OLD');
+  } finally { f.cleanup(); }
+});
+
+test('retrying pending recovery never acknowledges or removes a command with an unknown outcome', async () => {
+  const store = storageFixture();
+  const first = draftFixture(store);
+  first.render(); await tick();
+  await first.render().beforeSubmit(command); first.render().settled(); first.cleanup();
+  const f = draftFixture(store);
+  try {
+    f.render(); await tick();
+    assert.equal(f.render().recovery.status, 'pending');
+    f.render().retryRecovery(); f.render(); await tick();
+    assert.equal(f.render().recovery.status, 'pending');
+    await assert.rejects(f.render().beforeSubmit({ ...command, commandId: 'replacement' }));
+    assert.equal((await store.storage.read(scope())).operation.commandId, command.commandId);
+  } finally { f.cleanup(); }
+});
+
+
+test('failed removal of a recoverable local draft does not unlock sending and can be retried', async () => {
+  const store = storageFixture();
+  await store.storage.write({ scope: scope(), version: 'v1', pending: false, values: { receiptCode: 'OLD' } }, () => {});
+  const remove = store.storage.remove;
+  let fail = true;
+  store.storage.remove = (...args) => fail ? Promise.reject(new Error('device removal failed')) : remove(...args);
+  const f = draftFixture(store);
+  try {
+    f.render(); await tick();
+    await f.alerts[0].buttons.find(button => button.text === 'Bỏ bản nháp').onPress();
+    assert.equal(f.render().recovery.status, 'error');
+    await assert.rejects(f.render().beforeSubmit(command));
+    assert.ok(await store.storage.read(scope()));
+    fail = false;
+    f.render().retryRecovery(); f.render(); await tick();
+    await f.alerts[1].buttons.find(button => button.text === 'Bỏ bản nháp').onPress();
+    assert.equal(f.render().recovery.status, 'ready');
+    assert.equal(await store.storage.read(scope()), null);
+    assert.equal(f.form.getValues().receiptCode, 'PN001');
+  } finally { f.cleanup(); }
+});
+
+
+test('server-confirmed reconciliation clears only its exact pending marker and unlocks recovery after a new read', async () => {
+  const store = storageFixture();
+  const first = draftFixture(store); first.render(); await tick();
+  await first.render().beforeSubmit(command); first.render().settled(); first.cleanup();
+  let fail = true; let calls = 0;
+  const f = draftFixture(store, { reconcilePending: async operation => {
+    calls++; assert.equal(operation.commandId, command.commandId);
+    if (fail) throw new Error('server unavailable');
+  } });
+  try {
+    f.render(); await tick();
+    assert.equal(await f.render().reconcilePending(), false);
+    assert.equal(f.render().recovery.status, 'pending');
+    assert.match(f.render().recovery.message, /server unavailable/);
+    assert.equal((await store.storage.pending(scope())).length, 1);
+    fail = false;
+    assert.equal(await f.render().reconcilePending(), true);
+    f.render(); await tick();
+    assert.equal(f.render().recovery.status, 'ready');
+    assert.equal((await store.storage.pending(scope())).length, 0);
+    assert.equal(calls, 2);
+  } finally { f.cleanup(); }
+});
+
+test('a replacement pending marker is retained if storage changes during server reconciliation', async () => {
+  const store = storageFixture();
+  const first = draftFixture(store); first.render(); await tick();
+  await first.render().beforeSubmit(command); first.render().settled(); first.cleanup();
+  const replacement = { ...command, commandId: 'new-command', fingerprint: 'new-fingerprint' };
+  const f = draftFixture(store, { reconcilePending: async () => {
+    await store.storage.write({ scope: scope(), version: 'v1', pending: true, operation: replacement, values: {} }, () => {}, true);
+  } });
+  try {
+    f.render(); await tick();
+    assert.equal(await f.render().reconcilePending(), false);
+    assert.equal((await store.storage.pending(scope()))[0].operation.commandId, 'new-command');
+    assert.equal(f.render().recovery.status, 'pending');
+  } finally { f.cleanup(); }
+});
+
+test('scope changes while reconciling cannot clear a previous account or warehouse marker', async () => {
+  const store = storageFixture();
+  const first = draftFixture(store); first.render(); await tick();
+  await first.render().beforeSubmit(command); first.render().settled(); first.cleanup();
+  let finish;
+  const f = draftFixture(store, { reconcilePending: () => new Promise(resolve => { finish = resolve; }) });
+  try {
+    f.render(); await tick();
+    const resolving = f.render().reconcilePending(); await tick();
+    f.selection.warehouseId = 'another-warehouse';
+    finish();
+    assert.equal(await resolving, false);
+    assert.equal((await store.storage.pending(scope())).length, 1);
+  } finally { f.cleanup(); }
 });

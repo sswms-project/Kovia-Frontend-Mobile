@@ -453,3 +453,27 @@ test('receipt scan allowance subtracts entered quantities and floors whole packa
     assert.equal(logic.getReceiptScanAllowance(2, 1, entered), null);
   assert.equal(logic.getReceiptScanAllowance(2.0000001, 1, 0), null);
 });
+
+
+test('pending receipt API validates scope, preserves command identity and keeps failures distinct from cancellation', async () => {
+  let result = randomUUID(); let failure; const calls = []; let guards = 0;
+  class ApiError extends Error { constructor(statusCode) { super('request failed'); this.statusCode = statusCode; } }
+  const api = sourceLoader({ '@/lib/api': { ApiError, unwrap: response => response.data, api: {
+    post: async (url, body, config) => { config.assertCurrentContext(); calls.push({ url, body }); if (failure) throw failure; return { data: result }; },
+  } } })('src/features/receiving/receiving.api.ts').receivingApi;
+  const input = { commandId: randomUUID(), inboundRequestId: randomUUID(), operation: 'UpdateReceipt', expectedVersion: 'AQ==', receiptId: randomUUID() };
+  assert.equal(await api.resolvePending(input, () => guards++), result);
+  assert.equal(calls[0].url, `/goods-receipts/pending-commands/${input.commandId}/resolve`);
+  assert.deepEqual(calls[0].body, input);
+  assert.equal(guards, 3);
+  result = '00000000-0000-0000-0000-000000000000';
+  assert.equal(await api.resolvePending({ ...input, operation: 'CreateReceipt', receiptId: undefined }, () => {}), null);
+  const before = calls.length;
+  await assert.rejects(api.resolvePending({ ...input, receiptId: undefined }, () => {}));
+  await assert.rejects(api.resolvePending({ ...input, operation: 'PutAway' }, () => {}));
+  assert.equal(calls.length, before);
+  failure = new ApiError(404);
+  await assert.rejects(api.resolvePending(input, () => {}), /Cần cập nhật BE/);
+  failure = new ApiError(409);
+  await assert.rejects(api.resolvePending(input, () => {}), error => error === failure);
+});

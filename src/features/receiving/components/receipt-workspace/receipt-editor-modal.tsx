@@ -35,7 +35,8 @@ export function ReceiptEditorModal({ state, receipt, locations, documents, refus
   const theme = useTheme();
   const close = useModalExit(state.close);
   const sending = state.mutation.isPending || documents.busy || refusal.busy;
-  const busy = sending || state.frozen;
+  const restoring = state.draftRecovery.status !== 'ready';
+  const busy = sending || state.frozen || restoring;
   const correction = state.target?.correction === true;
   const values = useWatch({ control: state.form.control, name: 'lines' });
   const hasReceived = values?.some(line => (line.receivedQty ?? 0) > 0) ?? false;
@@ -70,6 +71,12 @@ export function ReceiptEditorModal({ state, receipt, locations, documents, refus
             <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{correction ? 'Sửa phân loại kiểm hàng' : state.target?.receiptId ? 'Sửa phiếu nháp' : 'Lập phiếu thực nhận'}</Text>
             <AlertBanner title={correction ? 'Giữ nguyên số hàng đã nhận. Phân loại mới chỉ có hiệu lực sau khi gửi lại và được duyệt.'
               : 'Kiểm trước nhận: nhập riêng số lượng thực nhận và phần bên giao giữ/mang về. Từ chối toàn bộ thì nhập số lượng thực nhận 0. Lưu nháp chưa tăng tồn.'} />
+            {restoring && <AlertBanner title={state.draftRecovery.status === 'pending' ? 'Cần đối soát thao tác trước' : 'Kiểm tra dữ liệu nhập dở'}
+              description={state.draftRecovery.message}>
+              {state.draftRecovery.status === 'pending' ? <Button label="Đối soát với máy chủ" loading={sending} disabled={sending || state.frozen}
+                onPress={() => { void state.resolveDraftPending(); }} /> : state.draftRecovery.status !== 'checking' && <Button label="Kiểm tra lại bản nháp" variant="outline" disabled={sending || state.frozen}
+                onPress={state.retryDraftRecovery} />}
+            </AlertBanner>}
             <Controller control={state.form.control} name="receiptCode" render={({ field, fieldState }) => <TextField
               label="Mã phiếu nhận" value={field.value} onChangeText={value => { state.markCodeEdited(); field.onChange(value); }} onBlur={field.onBlur}
               error={fieldState.error?.message} editable={!busy && !correction} autoCapitalize="characters" maxLength={101} />} />
@@ -105,9 +112,9 @@ export function ReceiptEditorModal({ state, receipt, locations, documents, refus
           </View>}
           ListFooterComponent={<View style={styles.group}>
             <Button label={state.frozen && !state.mutation.variables?.submission ? 'Thử lại lưu nháp' : correction ? 'Lưu phân loại đã sửa' : 'Lưu phiếu nháp'} loading={sending}
-              disabled={conflict || (state.frozen && !!state.mutation.variables?.submission)} onPress={() => { void state.save(); }} />
+              disabled={restoring || conflict || (state.frozen && !!state.mutation.variables?.submission)} onPress={() => { void state.save(); }} />
             {canSubmit && <Button label={state.frozen && state.mutation.variables?.submission ? 'Thử lại lưu và gửi duyệt' : 'Lưu và gửi duyệt'} loading={sending}
-              disabled={conflict || !readyToSubmit || (state.frozen && !state.mutation.variables?.submission)} onPress={() => { void state.save({
+              disabled={restoring || conflict || !readyToSubmit || (state.frozen && !state.mutation.variables?.submission)} onPress={() => { void state.save({
                 receivingSlotId: correction ? receipt?.receivingSlotId ?? null : hasReceived ? locations.selected?.id ?? null : null,
                 ...(!correction && hasRefused ? { refusedGoodsHandedBack: true, refusalEvidenceIds: refusal.files.map(file => file.id) } : {}),
                 ...(!correction && documents.files.length ? { documentEvidenceIds: documents.files.map(file => file.id) } : {}),
