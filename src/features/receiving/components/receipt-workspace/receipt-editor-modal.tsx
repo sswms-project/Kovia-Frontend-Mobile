@@ -15,6 +15,7 @@ import { getApiErrorMessage } from '@/lib/api-error';
 
 import type { useReceiptEditor } from '../../hooks/use-receipt-editor';
 import type { Receipt } from '../../receiving.schema';
+import { receivingStagingLabel } from '../../receiving';
 import { ConfirmationModal } from './confirmation-modal';
 import { ReceiptLineFields, type ReceiptEditorLine } from './receipt-line-fields';
 import { LocationPicker } from './location-picker';
@@ -90,7 +91,7 @@ export function ReceiptEditorModal({ state, receipt, locations, documents, refus
               {!correction && <>
                 <Text style={[styles.sectionTitle, { color: theme.text }]}>Vị trí tại khu chờ cất hàng</Text>
                 <Text style={{ color: theme.textSecondary }}>Nơi hàng đang đặt chờ kiểm duyệt; chưa phải vị trí lưu trữ cuối cùng.</Text>
-                <Button label={locations.selected?.displayPath ?? 'Chọn vị trí nhận hàng'} variant="outline"
+                <Button label={locations.selected ? receivingStagingLabel(locations.selected.displayPath) : 'Chọn vị trí nhận hàng'} variant="outline"
                   disabled={busy} loading={locations.query.isFetching} onPress={locations.open} />
                 {locations.query.isError && <AlertBanner title="Chưa tải được vị trí nhận hàng" description={getApiErrorMessage(locations.query.error)}>
                   <Button label="Tải lại vị trí" variant="outline" disabled={busy} onPress={() => { void locations.query.refetch(); }} />

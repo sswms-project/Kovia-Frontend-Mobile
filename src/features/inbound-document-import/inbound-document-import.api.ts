@@ -1,6 +1,7 @@
 import type { AxiosRequestConfig } from 'axios';
 import { api, unwrap, type ApiResponse } from '@/lib/api';
 import { nonEmptyDotNetGuidSchema } from '@/lib/dotnet-guid.schema';
+import { createReceiptFormSchema } from '@/features/receiving/receiving.schema';
 
 import { documentImportSchema, type PickedDocument, type ReviewForm } from './inbound-document-import.schema';
 
@@ -48,8 +49,9 @@ export const inboundDocumentImportApi = {
     guid.parse(importId);
     await api.put<ApiResponse<unknown>>(`${BASE}/${importId}/review`, toReviewBody(importId, inboundRequestId, form), guarded(assertCurrentContext));
   },
-  createDraftReceipt: async (importId: string, assertCurrentContext: () => void) => {
+  createDraftReceipt: async (importId: string, assertCurrentContext: () => void, receiptCode?: string) => {
     guid.parse(importId);
-    return guid.parse(unwrap(await api.post<ApiResponse<unknown>>(`${BASE}/${importId}/draft-receipt`, {}, guarded(assertCurrentContext))));
+    const body = receiptCode === undefined ? {} : { receiptCode: createReceiptFormSchema.shape.receiptCode.parse(receiptCode) };
+    return guid.parse(unwrap(await api.post<ApiResponse<unknown>>(`${BASE}/${importId}/draft-receipt`, body, guarded(assertCurrentContext))));
   },
 };

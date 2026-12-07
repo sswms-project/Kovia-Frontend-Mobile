@@ -292,7 +292,8 @@ function putawayFixture(responses) {
   let allowed = true;
   let receiptVersion = 'v1';
   const form = { control: {}, formState: { isDirty: false }, getValues: key => key ? values[key] : values,
-    reset: next => { values = next ?? { lines: [], overrideReason: '' }; }, handleSubmit: callback => () => callback(values), setValue() {} };
+    reset: next => { values = next ?? { lines: [], overrideReason: '' }; }, handleSubmit: callback => () => callback(values),
+    setValue(name, value, options) { values[name] = value; if (options?.shouldDirty) this.formState.isDirty = true; } };
   const receipt = { id: 'receipt', version: 'v1', items: [] };
   const context = { contextKey: 'warehouse:receipt', receiptId: receipt.id, documentId: receipt.id, scope: { warehouseId: 'warehouse' },
     prefix: ['warehouse'], receipt: { data: receipt }, permission: () => true, allowed: () => allowed,
@@ -303,7 +304,7 @@ function putawayFixture(responses) {
     '@tanstack/react-query': { useQuery: () => ({}), useMutation: options => {
       mutation.mutateAsync = async body => { const result = await options.mutationFn(body); await options.onSuccess?.(result, body); return result; }; return mutation;
     } },
-    'react-hook-form': { useForm: () => form, useFieldArray: () => ({ fields: [] }), useWatch: () => values },
+    'react-hook-form': { useForm: () => form, useFieldArray: () => ({ fields: [], replace: lines => { values.lines = lines; } }), useWatch: () => values },
     '@/hooks/use-form-draft': { useFormDraft: () => ({ beforeSubmit: async () => { draftMarks++; },
       afterRejectedSubmit: async () => { rejectedMarks++; }, clear: async () => {} }) },
     '@/config/permission-codes': { P: {} }, '@/lib/api-error': { logApiError() {}, isApiErrorResponse: value => typeof value?.statusCode === 'number', getApiErrorCode: value => value.errors?.code?.[0] },
@@ -320,8 +321,16 @@ function putawayFixture(responses) {
     } } },
   });
   const render = () => runtime.render(() => usePutawayAllocation(context, { close() {} }));
-  return { render, values: () => values, requests, marks: () => ({ draftMarks, rejectedMarks }), stale: () => { allowed = false; receiptVersion = 'v2'; } };
+  return { render, form, values: () => values, requests, marks: () => ({ draftMarks, rejectedMarks }), stale: () => { allowed = false; receiptVersion = 'v2'; } };
 }
+
+test('explicitly applying the putaway plan remains an editable change eligible for local autosave', () => {
+  const fixture = putawayFixture([]); fixture.render().begin();
+  fixture.values().lines[0].enteredQuantity = 99; fixture.values().overrideReason = 'old';
+  fixture.render().applyPlan();
+  assert.equal(fixture.values().lines[0].enteredQuantity, 2); assert.equal(fixture.values().overrideReason, '');
+  assert.equal(fixture.form.formState.isDirty, true); assert.equal(fixture.requests.length, 0);
+});
 
 test('batch putaway retries an uncertain response with the same rows and command after actions change', async () => {
   const fixture = putawayFixture([new Error('timeout after server commit')]);
@@ -383,7 +392,7 @@ test('a definitively rejected draft resumes safe autosave without preserving a p
   assert.equal(writes.at(-1).pending, true);
   await draft.afterRejectedSubmit();
   assert.equal(writes.at(-1).pending, false);
-  values = { lines: [{ enteredQuantity: 3 }] }; change(); background('inactive');
+  values = { lines: [{ enteredQuantity: 3 }] }; change(values, { name: 'lines.0.enteredQuantity' }); background('inactive');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(writes.at(-1).pending, false);
   assert.equal(writes.at(-1).values.lines[0].enteredQuantity, 3);

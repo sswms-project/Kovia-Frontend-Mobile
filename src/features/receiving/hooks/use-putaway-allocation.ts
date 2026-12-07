@@ -175,7 +175,11 @@ export function usePutawayAllocation(context: ReceiptContext, locations: ReturnT
     } },
     suggest: (index: number) => { if (canEdit()) setPicking(index); },
     remove: (index: number) => { if (canEdit()) { clearScan(index); fields.remove(index); } },
-    applyPlan: () => { if (canEdit() && receipt) { form.reset(buildPutawayAllocations(receipt)); setScans({}); setScanSkipped(false); setForceReason(false); setNotice(null); } },
+    applyPlan: () => { if (canEdit() && receipt) {
+      fields.replace(buildPutawayAllocations(receipt).lines);
+      form.setValue('overrideReason', '', { shouldDirty: true });
+      setScans({}); setScanSkipped(false); setForceReason(false); setNotice(null);
+    } },
     toggleSkipScan: () => { if (canEdit()) setScanSkipped(!scanSkipped); },
     fill: (index: number) => {
       const line = values.lines[index]; const item = receipt?.items.find(item => item.id === line.goodsReceiptItemId);

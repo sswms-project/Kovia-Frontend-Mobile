@@ -15,6 +15,7 @@ import { TaskReasonDialog } from '@/features/warehouse-task/components/task-reas
 import { EXECUTION_STATUS_LABEL, EXECUTION_STATUS_TONE } from '@/features/warehouse-task/warehouse-task.labels';
 import { useScreenSubtitle } from '@/hooks/use-screen-exit';
 import { useTheme } from '@/hooks/use-theme';
+import { FormDraftStatus } from '@/components/form-draft-status';
 import { getApiErrorMessage, isApiErrorResponse } from '@/lib/api-error';
 import { formatQuantity } from '@/lib/number-format';
 import { taskDate } from '@/features/my-tasks/my-tasks';
@@ -83,6 +84,7 @@ function ReturnWorkspace({ supplier, taskId, documentId, taskFresh, taskError, o
           {state.command.pending && <Button label="Kiểm tra lại kết quả" loading={state.command.busy} onPress={() => { void state.confirm(true); }} />}
           {!state.command.ready && !state.command.error && <Text style={[styles.meta, { color: theme.textSecondary }]}>Đang kiểm tra thao tác lưu trên thiết bị…</Text>}
           {state.notice && !terminal && <AlertBanner title={state.notice} />}
+          {editing && work?.executionStatus === 'InProgress' && <FormDraftStatus state={state.draft} disabled={state.command.busy || state.command.pending} />}
           {work && document && <>
             <View style={styles.heading}>
               <Text style={[styles.title, styles.headingCopy, { color: theme.text }]}>{supplier && 'supplierName' in document ? document.supplierName : 'recipientName' in document ? document.recipientName || 'Hàng khách trả về kho' : 'Trả hàng'}</Text>

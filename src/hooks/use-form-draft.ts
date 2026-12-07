@@ -8,7 +8,7 @@ import { useAuth } from '@/features/auth/auth.store';
 import { useWarehouseSelection } from '@/features/warehouse-access/warehouse-access.store';
 import { API_BASE_URL } from '@/lib/api';
 import { getApiErrorMessage, isApiErrorResponse, WorkflowBlockedError } from '@/lib/api-error';
-import { formDraftStorage, type PendingOperation } from '@/lib/form-draft-storage';
+import { DraftStorageFullError, formDraftStorage, type PendingOperation } from '@/lib/form-draft-storage';
 import { useExitProtection } from './use-screen-exit';
 
 type RecoveryStatus = 'checking' | 'choice' | 'pending' | 'error' | 'ready';
@@ -20,14 +20,21 @@ interface Options<T extends FieldValues> {
   assertCurrent: () => void;
   onStaleDraft?: (version: string) => void;
   reconcilePending?: (operation: PendingOperation) => Promise<void>;
+  readValues?: (values: Record<string, unknown>) => T;
+  onRestored?: (values: T) => void;
+  suspended?: boolean;
 }
 function editable(values: FieldValues): Record<string, unknown> {
   return Object.fromEntries(Object.entries(values).map(([key, value]) => [key,
-    /scanned|scan$|confirmedSlotCode/i.test(key) ? '' : key === 'countMethod' ? 'Manual' : /evidenceIds$/i.test(key) ? [] : value]));
+    /scanned|scan$|confirmedSlotCode/i.test(key) ? value === null ? null : ''
+      : key === 'countMethod' ? 'Manual' : /evidenceIds$/i.test(key) ? []
+      : Array.isArray(value) ? value.map(item => item && typeof item === 'object' ? editable(item) : item)
+      : value && typeof value === 'object' ? editable(value) : value]));
 }
 
 export function useFormDraft<T extends FieldValues>(options: Options<T>) {
   const selection = useWarehouseSelection();
+  const loginSessionId = useAuth.getState().loginSessionId;
   const scope = JSON.stringify([API_BASE_URL, selection.identity, selection.warehouseId, options.feature, options.documentId, options.lineId ?? '']);
   const latest = useRef(options);
   const currentScope = useRef(scope);
@@ -43,8 +50,15 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
   const inFlight = useRef(false);
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [storageState, setStorageState] = useState<{ scope: string; savedAt?: number; error?: string }>({ scope });
+  const lastError = useRef('');
+  const generationAtSave = useRef(0);
+  const capacityPrompt = useRef(false);
+  const contentVersion = useRef(options.version ?? '');
+  const editRevision = useRef(0);
+  const resumeAutosave = useRef<(() => void) | null>(null);
   const assertScope = () => {
-    if (currentScope.current !== scope || !latest.current.enabled || !useAuth.getState().signedIn ||
+    if (currentScope.current !== scope || !latest.current.enabled || !useAuth.getState().signedIn || useAuth.getState().loginSessionId !== loginSessionId ||
       useWarehouseSelection.getState().identity !== selection.identity || useWarehouseSelection.getState().warehouseId !== selection.warehouseId)
       throw new Error('Tài khoản, kho hoặc form đã thay đổi.');
   };
@@ -52,20 +66,45 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
   function cancelTimer() { if (timer.current) clearTimeout(timer.current); timer.current = null; }
   async function save(isPending: boolean, resolvedPrevious = false) {
     current();
-    await formDraftStorage.write({ scope, version: latest.current.version ?? '', pending: isPending,
-      ...(isPending && operation.current ? { operation: operation.current } : {}),
-      values: isPending ? {} : editable(latest.current.form.getValues()) }, current, resolvedPrevious);
+    const generation = generationAtSave.current;
+    const revision = editRevision.current;
+    const guard = () => {
+      current();
+      if (generation !== generationAtSave.current || (!isPending && !resolvedPrevious && (stopped.current || pending.current || latest.current.suspended)))
+        throw new Error('Lượt lưu nháp đã kết thúc.');
+    };
+    try {
+      await formDraftStorage.write({ scope, version: isPending || resolvedPrevious ? latest.current.version ?? '' : contentVersion.current, pending: isPending,
+        ...(isPending && operation.current ? { operation: operation.current } : {}),
+        values: isPending ? {} : editable(latest.current.form.getValues()) }, guard, resolvedPrevious);
+    } catch (failure) {
+      if (failure instanceof DraftStorageFullError && !capacityPrompt.current) {
+        capacityPrompt.current = true;
+        void chooseDraftToRemove(scope, assertScope);
+      }
+      throw failure;
+    }
+    if (generation === generationAtSave.current && currentScope.current === scope && latest.current.enabled) {
+      lastError.current = '';
+      capacityPrompt.current = false;
+      if (revision === editRevision.current) dirty.current = false;
+      setStorageState({ scope, savedAt: Date.now() });
+    }
   }
   useEffect(() => {
     const generation = ++recoveryGeneration.current;
+    generationAtSave.current++;
     if (!options.enabled) { ready.current = false; return; }
     let active = true; ready.current = false; pending.current = false; stopped.current = false; dirty.current = false; operation.current = undefined; inFlight.current = false;
+    contentVersion.current = options.version ?? '';
+    lastError.current = ''; capacityPrompt.current = false;
     const isActive = () => active && generation === recoveryGeneration.current && currentScope.current === scope && latest.current.enabled;
     const report = (status: RecoveryStatus, message?: string) => { if (isActive()) setRecovery({ key: recoveryKey, status, message }); };
     const complete = () => { ready.current = true; report('ready'); };
     void Promise.all([formDraftStorage.read(scope), formDraftStorage.pending(scope)]).then(([draft, unresolved]) => {
       if (!isActive()) return;
       assertScope();
+      setStorageState({ scope });
       if (unresolved.length) {
         pending.current = true;
         report('pending', 'Có thao tác trước chưa xác định kết quả. Đối soát với máy chủ để lấy kết quả đã lưu hoặc ngăn lần gửi cũ thực thi trễ trước khi sửa tiếp.');
@@ -79,7 +118,7 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
         if (!isActive()) return;
         try {
           assertScope();
-          await formDraftStorage.remove(scope);
+          await formDraftStorage.remove(scope, false, assertScope);
           if (isActive()) complete();
         } catch (failure) { report('error', getApiErrorMessage(failure)); }
       };
@@ -90,7 +129,9 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
               if (!isActive()) return;
               try {
                 assertScope();
-                latest.current.form.reset(editable(draft.values) as T);
+                const values = latest.current.readValues ? latest.current.readValues(editable(draft.values)) : editable(draft.values) as T;
+                latest.current.form.reset(values);
+                contentVersion.current = draft.version;
                 latest.current.onStaleDraft?.(draft.version);
                 complete();
               } catch (failure) { report('error', getApiErrorMessage(failure)); }
@@ -99,7 +140,10 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
           ]);
           return;
         }
-        Alert.alert('Cần kiểm tra chứng từ', 'Chứng từ đã đổi phiên bản. Bản nháp cũ không được khôi phục vào phiên bản mới.', [{ text: 'Đã hiểu', onPress: discard }]);
+        report('choice', 'Chứng từ đã đổi phiên bản. Không gửi nội dung cũ; chỉ bỏ bản lưu sau khi đã đối chiếu hàng thực tế.');
+        Alert.alert('Cần kiểm tra chứng từ', 'Chứng từ đã đổi phiên bản. Bản nháp cũ không được khôi phục vào phiên bản mới.', [
+          { text: 'Giữ bản lưu', style: 'cancel' }, { text: 'Bỏ bản cũ', style: 'destructive', onPress: discard },
+        ]);
         return;
       }
       Alert.alert('Khôi phục dữ liệu nhập dở?', 'Chỉ khôi phục nội dung form. Bạn cần quét lại mã, bổ sung lại ảnh và kiểm tra trước khi lưu.', [
@@ -110,7 +154,9 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
             current();
             if (draft.version !== latest.current.version) throw new Error('Phiên bản đã thay đổi. Vui lòng mở lại form.');
             // Private, scoped storage contains this form's own values; submission still uses its Zod resolver.
-            latest.current.form.reset(editable(draft.values) as T, { keepDefaultValues: true });
+            const values = latest.current.readValues ? latest.current.readValues(editable(draft.values)) : editable(draft.values) as T;
+            latest.current.form.reset(values, { keepDefaultValues: true });
+            latest.current.onRestored?.(values);
             complete(); dirty.current = true; toast.success('Đã khôi phục dữ liệu nhập dở. Vui lòng kiểm tra trước khi lưu hoặc gửi.');
           } catch (failure) { report('error', getApiErrorMessage(failure)); }
         } },
@@ -120,31 +166,53 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
     });
     const flush = () => {
       cancelTimer();
-      if (active && ready.current && latest.current.version && !pending.current && !stopped.current && dirty.current)
-        void save(false).catch(failure => { if (active) toast.error(`Chưa lưu được bản nháp: ${getApiErrorMessage(failure)}`); });
+      if (active && ready.current && latest.current.version && !pending.current && !stopped.current && !latest.current.suspended && dirty.current)
+        void save(false).catch(failure => {
+          if (!active || stopped.current || pending.current || latest.current.suspended) return;
+          const message = getApiErrorMessage(failure);
+          setStorageState({ scope, error: message });
+          if (lastError.current !== message) toast.error(`Chưa lưu được bản nháp: ${message}`);
+          lastError.current = message;
+        });
     };
-    const subscription = options.form.watch(() => {
-      if (!ready.current || pending.current || stopped.current) return;
+    const subscription = options.form.watch((_values, information) => {
+      // RHF reset/hydration emits without a field name; only edits should replace the stored draft.
+      if (!information?.name) {
+        cancelTimer(); dirty.current = false; generationAtSave.current++;
+        if (!pending.current) contentVersion.current = latest.current.version ?? '';
+        return;
+      }
+      if (!ready.current || pending.current || stopped.current || latest.current.suspended) return;
       dirty.current = true;
+      editRevision.current++;
       cancelTimer(); timer.current = setTimeout(flush, 500);
     });
+    resumeAutosave.current = flush;
     const appState = AppState.addEventListener('change', state => { if (state !== 'active') flush(); });
-    return () => { flush(); active = false; cancelTimer(); subscription.unsubscribe(); appState.remove(); };
+    return () => { flush(); active = false; resumeAutosave.current = null; cancelTimer(); subscription.unsubscribe(); appState.remove(); };
     // A changed version is checked on restore/save, without reopening an alert during background refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, options.enabled, hasVersion, recoveryAttempt]);
+  useEffect(() => {
+    if (!options.enabled || options.suspended) return;
+    const resumed = setTimeout(() => resumeAutosave.current?.(), 500);
+    return () => clearTimeout(resumed);
+  }, [scope, options.enabled, options.suspended]);
   async function preservePending() {
     const records = await formDraftStorage.pending(scope);
     if (!records.length) throw new Error('Chưa bảo toàn được thông tin đối soát. Vui lòng kiểm tra lại.');
   }
   async function flushForExit() {
     if (!ready.current || pending.current) throw new Error('Cần kiểm tra bản nháp hoặc kết quả gửi trước khi rời.');
+    current();
+    if (stopped.current) return;
     cancelTimer(); await save(false); stopped.current = true;
   }
   async function discardForExit() {
     assertScope();
     if (pending.current) throw new Error('Không thể bỏ lệnh chưa xác định kết quả.');
-    cancelTimer(); await formDraftStorage.remove(scope); stopped.current = true; dirty.current = false; latest.current.form.reset();
+    cancelTimer(); stopped.current = true; dirty.current = false; generationAtSave.current++;
+    await formDraftStorage.remove(scope, false, assertScope); latest.current.form.reset();
   }
   useExitProtection(() => ({
     busy: options.enabled && inFlight.current,
@@ -173,7 +241,12 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
       await save(false, true);
       pending.current = false; dirty.current = false; operation.current = undefined; inFlight.current = false;
     },
-    clear: async (resolved = false) => { cancelTimer(); await formDraftStorage.remove(scope, resolved); stopped.current = true; pending.current = false; operation.current = undefined; inFlight.current = false; },
+    clear: async (resolved = false) => {
+      cancelTimer(); stopped.current = true; generationAtSave.current++;
+      await formDraftStorage.remove(scope, resolved, assertScope);
+      setStorageState({ scope });
+      pending.current = false; dirty.current = false; operation.current = undefined; inFlight.current = false;
+    },
     recordResult: async (receiptId: string) => {
       assertScope();
       if (!pending.current || !operation.current) throw new Error('Chưa có thông tin lệnh để ghi nhận phiếu đã lưu.');
@@ -186,6 +259,10 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
     settled: () => { inFlight.current = false; }, flushForExit, discardForExit, preservePending,
   };
   return { ...draft,
+    scope, manageStorage: () => { void chooseDraftToRemove(scope, assertScope); },
+    savedAt: storageState.scope === scope ? storageState.savedAt : undefined,
+    storageError: storageState.scope === scope ? storageState.error : undefined,
+    flush: async () => { cancelTimer(); if (!ready.current || pending.current) throw new Error('Hoàn tất khôi phục hoặc đối soát trước khi lưu.'); await save(false); },
     recovery: recovery.key === recoveryKey && options.enabled && recovery.status !== 'checking' ? recovery
       : { status: 'checking' as const, message: recovery.key === recoveryKey && recovery.message ? recovery.message : 'Đang kiểm tra dữ liệu nhập dở trên thiết bị…' },
     retryRecovery: () => {
@@ -242,4 +319,37 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
       } finally { draft.settled(); }
     },
   };
+}
+
+async function chooseDraftToRemove(scope: string, assertCurrent: () => void) {
+  try {
+    const entries = (await formDraftStorage.list(scope)).filter(entry => !entry.pending && entry.scope !== scope);
+    assertCurrent();
+    if (!entries.length) { Alert.alert('Bộ nhớ nháp đã đầy', 'Không có bản nhập dở khác của tài khoản này có thể bỏ. Đối soát các lệnh đang chờ hoặc kiểm tra các kho đang làm việc.'); return; }
+    const show = (position: number) => {
+      assertCurrent();
+      const entry = entries[position];
+      Alert.alert('Chọn bản nhập dở để bỏ',
+        `Bản ${position + 1}/${entries.length} · ${draftFeatureLabel(entry.feature)}\nPhiếu ${entry.documentId.slice(0, 8)} · kho ${entry.warehouseId.slice(0, 8)}\nLưu lúc ${new Date(entry.savedAt).toLocaleString('vi-VN')}\nChỉ bỏ khi không còn cần nội dung này.`, [
+          { text: 'Để sau', style: 'cancel' },
+          { text: 'Bản tiếp theo', onPress: () => { try { show((position + 1) % entries.length); } catch (failure) { toast.error(getApiErrorMessage(failure)); } } },
+          { text: 'Bỏ bản này', style: 'destructive', onPress: () => {
+            void formDraftStorage.remove(entry.scope, false, assertCurrent)
+              .then(() => { assertCurrent(); toast.success('Đã bỏ bản đã chọn. Chỉnh sửa tiếp hoặc thử lưu lại phiếu hiện tại.'); })
+              .catch(failure => toast.error(getApiErrorMessage(failure)));
+          } },
+        ]);
+    };
+    show(0);
+  } catch (failure) { toast.error(getApiErrorMessage(failure)); }
+}
+
+function draftFeatureLabel(feature: string) {
+  if (feature.includes('ocr')) return 'Rà soát phiếu giao hàng';
+  if (feature.includes('return')) return 'Thực hiện trả hàng';
+  if (feature.includes('transfer')) return 'Điều chuyển kho';
+  if (feature.includes('issue')) return 'Xuất kho';
+  if (feature.includes('count')) return 'Kiểm kê';
+  if (feature.includes('relocation')) return 'Di chuyển vị trí';
+  return 'Nhận và cất hàng';
 }

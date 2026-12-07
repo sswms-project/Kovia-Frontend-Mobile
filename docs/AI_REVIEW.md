@@ -1,3 +1,36 @@
+## 2026-12-07 — Review corrections before Mobile commit
+
+Fixed F1–F3: resume dirty autosave after transient suspension; repeated exit keep is idempotent after current-context validation; return refresh preserves drafts awaiting recovery choice. Added the three repro cases to the official suite: 375/375 passed, TypeScript and lint passed. Device acceptance remains pending; logout policy unchanged. Web implementation follows separately.
+
+## 2026-12-07 — Mobile unfinished-form recovery
+
+Implementer: Codex. State: READY_FOR_CODEX_REVIEW (self-verification; device acceptance pending). Branch: feat/huytv, baseline 97c899b. Not committed/pushed in this task.
+
+- Implemented the Mobile part of the approved form-recovery plan: OCR review/code/staging ID, customer/supplier return contents, unfinished picking-round line and transfer location/staging choices. Reused useFormDraft/SecureStore; no new dependencies or BE/FE changes. Existing command markers and API/stock semantics remain separate from content drafts.
+- Hardened shared persistence: reset/hydration cannot overwrite an older draft or leave an edit timer running; discarded/completed drafts invalidate queued writes; same-account new login invalidates callbacks; incomplete contents have structural readers; nested scan/evidence proof is removed on restoration. Explicit use of an inbound putaway plan remains an editable change eligible for autosave.
+- Twelve live drafts are not evicted silently. Expired ordinary records can free capacity; otherwise a user explicitly selects a non-pending record to remove. Size-limit failures remain visible without truncating rows. Added saved-on-device status and recovery/storage feedback to new integrations.
+- Verification: 372/372 scripted cases passed, tsc --noEmit and Expo lint passed. Includes regressions for lifecycle/debounce, quota/TTL/pending, incomplete schemas, uncollected picking line, plan application and existing workflow suites. Probe of 10/100/500-line OCR-shaped values confirms size errors at 100/500 for these samples; this is mock-storage verification, not native latency evidence.
+- GitNexus pre-change impact and detect_changes report CRITICAL aggregate scope because shared recovery is used by receiving, issue, count, transfer, relocation and reporting. Reviewed direct callers and tests. New files receive direct review because the prior graph does not index them. No independent agent review claimed.
+- See FORM_DRAFT_RECOVERY.md for field/contract matrix, logout limits and device checklist. Generic pending metadata is not enough to reconstruct every command after process death; unsupported workflows remain blocked for server/history reconciliation. Auth still clears local drafts at logout/sign-in. No deployed DB writes, migration, live-device tests, build or deployment.
+
+## 2026-12-06 — Complete OCR review as draft or submit
+
+Implementer: Codex. State: READY_FOR_CODEX_REVIEW (self-verification). Branch: feat/huytv.
+
+- Replaced the two separate save-review/create steps with “Lưu và tạo nháp” and permission-gated “Lưu và gửi duyệt”. Both save the complete reviewed form and verify the fresh server result before creation. Reuse existing review, draft, receipt, allowed-actions and submit APIs; no AI-Service changes.
+- Added the existing staging-location picker and refusal confirmation/evidence panel. Kept the chosen location while creation changes receipt identity. Submit confirms accepted goods as inspection hold, not available stock; draft remains unposted. Receipt code remains editable before creation and shows the actual saved code when resuming.
+- Creation checks the import first to recover an already-created receipt. Partial submit failures retain the receipt ID. Submit persists its original command ID/version before dispatch, blocks replacement commands while uncertain, and uses the existing server resolver plus fresh receipt read before removing the exact marker. Markers survive remount, cannot be reconciled as another import, and remain on unsupported/unavailable servers. Inputs lock during the chain and uncertain creation; duplicate taps and changed account/warehouse/focus cannot continue stale writes or navigate another screen.
+- Verification: 360/360 Mobile scripted cases passed, including 14 new completion-chain cases and expanded screen tests. TypeScript, Expo lint and diff whitespace checks passed. GitNexus aggregate reports 19 affected indexed receiving/put-away/OCR flows and CRITICAL aggregate scope; checked the actual diffs: shared auth, warehouse selection, storage implementation and manual receiving execution are unchanged. New untracked hook/tests are additionally covered by direct review/tests because the existing graph does not yet index them.
+- Retained the previous uncommitted receipt-code and staging-label work. The paired BE receipt-code support must deploy before testing a custom OCR receipt code. Device/live acceptance remains pending; no deployed DB writes, commit, push, or deployment in this implementation.
+
+## 2026-12-06 — Editable OCR receipt code
+
+Implementer: Codex. State: READY_FOR_CODEX_REVIEW (self-verification). Branch: feat/huytv.
+
+- Added a receipt-code field to OCR review, using the existing BE suggestion endpoint and receiving form schema. User-entered text is scoped to the import and is not overwritten by background suggestions/review refresh. It is distinct from the delivery document number extracted from the image.
+- OCR draft POST sends the normalized code. Kept existing save-review-before-create gate and import idempotency; editing the code does not unnecessarily invalidate saved OCR review. Code edits participate in exit protection, except after the receipt has been created. No review-field, quantity, submit, or stock semantics changed.
+- 346/346 scripted tests passed, including API payload/invalid-code cases and preservation of a manually edited code during suggestion refresh. pnpm exec tsc --noEmit and pnpm exec expo lint passed. Paired BE: 690 regression cases passed, 4 opt-in SQL entries skipped. Device/live acceptance not performed; BE must deploy first.
+- Prior uncommitted staging-label simplification is retained. The proposed combined “Lưu và tạo nháp” / “Lưu và gửi duyệt” actions are not implemented in this receipt-code scope. No commit/push/deployment.
 ## 2026-12-06 — Receipt recovery delivery review
 
 Role: Codex implementer and self-review (not independent review). State: APPROVED_FINAL for the scoped code; Android/device acceptance is still pending.

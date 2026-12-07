@@ -8,6 +8,7 @@ import { toast } from 'sonner-native';
 import { P } from '@/config/permission-codes';
 import type { ReceivingTask } from '@/features/receiving/receiving.schema';
 import type { ReceiptContext } from '@/features/receiving/hooks/use-receipt-context';
+import { receivingApi } from '@/features/receiving/receiving.api';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { logger } from '@/lib/logger';
 
@@ -87,6 +88,11 @@ export function useInboundDocumentImport(context: ReceiptContext) {
     queryKey, enabled: !!context.scope && !!importId, retry: false,
     queryFn: ({ signal }) => inboundDocumentImportApi.get(importId!, signal),
   });
+  const codeSuggestion = useQuery({
+    queryKey: [...queryKey, 'next-receipt-code'],
+    enabled: focused && !!importId && context.permission(P.GOODS_RECEIPTS_CREATE),
+    queryFn: ({ signal }) => receivingApi.nextCode(signal), retry: false, staleTime: 0, refetchOnWindowFocus: false,
+  });
 
   const upload = useMutation({
     mutationFn: async ({ document, assertCurrent }: { document: PickedDocument; assertCurrent: () => void }) => {
@@ -139,12 +145,12 @@ export function useInboundDocumentImport(context: ReceiptContext) {
   });
 
   const draft = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (receiptCode?: string) => {
       const assertCurrent = capture();
       if (!importId) throw new Error('Không tìm thấy chứng từ cần tạo nháp.');
       if (reviewNeedsRefresh || context.task.isFetching || context.task.isError || documentImport.isFetching || documentImport.isError)
         throw new Error('Vui lòng tải lại kết quả rà soát trước khi tạo nháp.');
-      const goodsReceiptId = await inboundDocumentImportApi.createDraftReceipt(importId, assertCurrent);
+      const goodsReceiptId = await inboundDocumentImportApi.createDraftReceipt(importId, assertCurrent, receiptCode);
       if (canRecord()) {
         recordTask({ activeGoodsReceiptId: goodsReceiptId });
         context.client.setQueryData<DocumentImport>(queryKey, previous => previous ? { ...previous, goodsReceiptId, status: 'DraftReceiptCreated' } : previous);
@@ -185,6 +191,22 @@ export function useInboundDocumentImport(context: ReceiptContext) {
     upload.reset();
   }
 
-  return { key, focused, importId, goodsReceiptId, reviewNeedsRefresh, refreshReview, documentImport, upload, review, draft, choose, picking, reset };
+  function rememberReceipt(id: string) {
+    if (!canRecord()) return;
+    recordTask({ activeGoodsReceiptId: id });
+    context.client.setQueryData<DocumentImport>(queryKey, previous => previous ? { ...previous, goodsReceiptId: id, status: 'DraftReceiptCreated' } : previous);
+    if (live.current.mounted && currentImport.current === importId) {
+      context.rememberReceipt(id);
+      setCompleted({ key, importId: importId!, id });
+    }
+  }
+  function rememberReview(item: DocumentImport) {
+    if (!canRecord() || currentImport.current !== importId) return;
+    context.client.setQueryData(queryKey, item);
+    if (live.current.mounted) setVerification(null);
+  }
+
+  return { key, focused, importId, goodsReceiptId, reviewNeedsRefresh, refreshReview, documentImport, codeSuggestion, upload, review, draft, choose, picking, reset,
+    capture, isCurrent, rememberReceipt, rememberReview };
 }
 export type InboundDocumentImportState = ReturnType<typeof useInboundDocumentImport>;

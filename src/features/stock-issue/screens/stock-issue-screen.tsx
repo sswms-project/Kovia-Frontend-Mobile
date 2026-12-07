@@ -21,6 +21,7 @@ import { DispatchConfirmationModal } from '../components/dispatch-confirmation-m
 import { StockIssueItemCard } from '../components/stock-issue-item-card';
 import { useStockIssue } from '../hooks/use-stock-issue';
 import { usePickingRound } from '../hooks/use-picking-round';
+import { FormDraftStatus } from '@/components/form-draft-status';
 import { PickingRoundSummary } from '../components/picking-round-summary';
 import { usePickIssueReport } from '../hooks/use-pick-issue-report';
 import { PickIssueReportModal } from '../components/pick-issue-report-modal';
@@ -94,9 +95,12 @@ export function StockIssueScreen({ documentId }: { readonly documentId: string }
       {canDispatch && <Button label="Xác nhận hàng rời kho" variant={canPick && nextPick ? 'outline' : 'primary'} disabled={busy || round.rows.length > 0 || round.pending || !pending.length} onPress={state.beginDispatch} />}
     </WorkActionBar>}
     <Modal visible={round.visible} animationType="slide" onRequestClose={busy ? undefined : closeEditor}>
-      <SafeAreaView style={[styles.root, { backgroundColor: theme.background }]}>{round.editor ? <PickingEditor
+      <SafeAreaView style={[styles.root, { backgroundColor: theme.background }]}>
+        <FormDraftStatus state={round.draft} disabled={busy || round.pending} />
+        {round.hasPendingLine && !round.editor && <Button label="Tiếp tục dòng đang nhập dở" variant="outline" disabled={busy || round.blocked || round.pending} onPress={round.resumePendingLine} />}
+        {round.editor ? <PickingEditor
         key={`${state.contextKey}:${round.editor.key}`}
-        item={round.editor.item} sourcePath={round.editor.sourcePath} destinationPath={round.editor.destinationPath} form={round.form} busy={busy} submitDisabled={round.blocked || round.pending} notice={round.notice ?? (error ? getApiErrorMessage(error) : null)}
+        item={round.editor.item} sourcePath={round.editor.sourcePath} destinationPath={round.editor.destinationPath} form={round.form} busy={busy} submitDisabled={round.blocked || round.pending || round.draft.recovery.status !== 'ready'} notice={round.notice ?? (error ? getApiErrorMessage(error) : null)}
         onReview={() => { void round.collect(); }} onClose={round.close} onSummary={round.showSummary} onSkip={round.skip} />
         : <PickingRoundSummary rows={round.rows} items={items} verified={Object.keys(round.proofs)} busy={busy}
           blocked={round.blocked || !!round.draftError} pending={round.pending} stale={round.stale} notice={round.draftError ?? round.notice}
