@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { router } from 'expo-router';
 import { CircleCheck, FilePlus2, Info, RotateCcw, Save } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useFieldArray, useForm, useWatch } from 'react-hook-form';
 import { ActivityIndicator, Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,6 +10,10 @@ import { AlertBanner } from '@/components/ui/alert-banner';
 import { P } from '@/config/permission-codes';
 import { Button } from '@/components/ui/button';
 import { TextField } from '@/components/ui/text-field';
+import { FormDraftStatus } from '@/components/form-draft-status';
+import { useFormDraft } from '@/hooks/use-form-draft';
+import { formDraftStorage } from '@/lib/form-draft-storage';
+import { logger } from '@/lib/logger';
 import type { SelectionOption } from '@/components/ui/selection-field';
 import { FontFamily, MaxContentWidth, Radius } from '@/constants/theme';
 import { useReceiptContext } from '@/features/receiving/hooks/use-receipt-context';
@@ -28,7 +32,7 @@ import { FailedPanel, HEADER_KEYS, HEADER_ROWS, ReviewHeader, UploadPanel } from
 import { ReviewLineCard } from '../components/review-line-card';
 import { useInboundDocumentImport } from '../hooks/use-inbound-document-import';
 import { useCompleteOcrReceipt } from '../hooks/use-complete-ocr-receipt';
-import { reviewFormSchema, type DocumentImport, type ReviewForm } from '../inbound-document-import.schema';
+import { reviewDraftSchema, reviewFormSchema, type DocumentImport, type ReviewForm } from '../inbound-document-import.schema';
 
 const EMPTY_HEADER: ReviewForm['header'] = {
   documentNumber: '', inboundRequestCode: '', supplierName: '', documentDate: '', supplierDeliveryDate: '', warehouseCode: '', warehouseName: '',
@@ -75,7 +79,7 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
   const review = item?.review ?? null;
   const busy = completion.busy || refusal.busy || ocr.picking || ocr.upload.isPending || ocr.review.isPending || ocr.draft.isPending || context.task.isFetching;
   const receiptCreated = !!(completion.receiptId || ocr.goodsReceiptId || item?.goodsReceiptId);
-  const locked = busy || receiptCreated || completion.pending || completion.creationUncertain;
+  const lockedByCommand = busy || receiptCreated || completion.pending || completion.creationUncertain;
 
   const form = useForm<ReviewForm>({ resolver: zodResolver(reviewFormSchema), defaultValues: EMPTY_FORM });
   const { fields } = useFieldArray({ control: form.control, name: 'lines' });
@@ -86,10 +90,11 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
 
   const exit = useScreenExit();
   const formKey = JSON.stringify([ocr.key, ocr.importId]);
-  const [enteredCode, setEnteredCode] = useState<{ key: string; value: string } | null>(null);
+  const enteredCode = useWatch({ control: form.control, name: 'receiptCode' });
+  const receivingSlotId = useWatch({ control: form.control, name: 'receivingSlotId' });
   const existingReceiptId = completion.receiptId || ocr.goodsReceiptId || item?.goodsReceiptId;
   const actualReceipt = context.receipt.data?.id === existingReceiptId ? context.receipt.data : undefined;
-  const receiptCode = actualReceipt?.receiptCode ?? (enteredCode?.key === formKey ? enteredCode.value : receiptCreated ? '' : ocr.codeSuggestion.data ?? '');
+  const receiptCode = actualReceipt?.receiptCode ?? (enteredCode !== undefined ? enteredCode : receiptCreated ? '' : ocr.codeSuggestion.data ?? '');
   const parsedCode = createReceiptFormSchema.shape.receiptCode.safeParse(receiptCode);
   const previousKey = useRef(formKey);
   const previousItem = useRef<DocumentImport | undefined>(undefined);
@@ -100,6 +105,36 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
     previousKey.current = formKey;
     if (changed || (itemChanged && !isDirty)) form.reset(toForm(item));
   }, [item, form, isDirty, formKey]);
+  const draft = useFormDraft({ form, feature: 'ocr-review-content', documentId,
+    lineId: ocr.importId ?? '',
+    version: item && task ? JSON.stringify([task.version, item.reviewedAt, review?.warehouseId]) : undefined,
+    enabled: ocr.focused && context.canView && !!ocr.importId && !!review && !receiptCreated && context.permission(P.GOODS_RECEIPTS_CREATE),
+    suspended: lockedByCommand || ocr.documentImport.isFetching,
+    assertCurrent: () => {
+      ocr.capture()();
+      if (context.task.isError || context.task.isFetching || ocr.documentImport.isError || ocr.documentImport.isFetching || lockedByCommand)
+        throw new Error('Tải lại chứng từ trước khi khôi phục hoặc lưu nội dung nhập dở.');
+    },
+    readValues: values => {
+      const restored = reviewDraftSchema.parse(values);
+      if (JSON.stringify(restored.lines.map(line => line.sourceLineNumber)) !== JSON.stringify(review?.lines.map(line => line.sourceLineNumber)))
+        throw new Error('Các dòng OCR đã thay đổi. Không áp bản lưu cũ vào kết quả mới.');
+      return restored;
+    },
+  });
+  const locked = lockedByCommand || draft.recovery.status !== 'ready';
+  const selectedLocation = receivingSlotId
+    ? locations.query.data?.items.find(location => location.id === receivingSlotId) ?? (locations.selected?.id === receivingSlotId ? locations.selected : null)
+    : locations.selected;
+  useEffect(() => {
+    if (!receiptCreated || !ocr.focused || !ocr.importId) return;
+    try {
+      const guard = ocr.capture();
+      void formDraftStorage.remove(draft.scope, false, guard).catch(() => logger.warn('OCR receipt exists; local content cleanup unavailable'));
+    } catch { /* The original session owns cleanup; a changed session must not remove its data. */ }
+    // Cleanup targets the exact import scope after an authoritative receipt identity is available.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [receiptCreated, ocr.focused, ocr.importId, draft.scope]);
   function replaceDocument() {
     const replace = () => { form.reset(EMPTY_FORM); ocr.reset(); };
     if (exit) void exit.request(replace, 'chọn tệp khác', true);
@@ -110,14 +145,12 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
     ]);
   }
 
-  const goodsReceiptId = ocr.goodsReceiptId ?? item?.goodsReceiptId;
   useEffect(() => {
     if (ocr.focused && context.canView && completion.done && !busy) router.replace({ pathname: '/(account)/receiving/[id]', params: { id: documentId } });
   }, [ocr.focused, completion.done, documentId, context.canView, busy]);
 
   useScreenSubtitle(context.canView ? task?.inboundRequestCode : undefined);
-  useExitProtection(() => ({ busy, dirty: !goodsReceiptId && (isDirty || enteredCode?.key === formKey),
-    discard: async () => { setEnteredCode(null); form.reset(toForm(item)); } }));
+  useExitProtection(() => ({ busy }));
 
   const options = useMemo<readonly SelectionOption[]>(() => (task?.lines ?? []).map(line => ({
     value: line.inboundRequestItemId, label: `${line.productSKU} · ${line.productName}`,
@@ -167,7 +200,7 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
   }
 
   const reviewing = !!review && !context.task.isError && item?.status !== 'Failed';
-  const canDraft = reviewing && context.permission(P.GOODS_RECEIPTS_CREATE) && parsedCode.success && !ocr.documentImport.isError && !ocr.documentImport.isFetching && !completion.checking && !completion.pending;
+  const canDraft = reviewing && context.permission(P.GOODS_RECEIPTS_CREATE) && parsedCode.success && !ocr.documentImport.isError && !ocr.documentImport.isFetching && !completion.checking && !completion.pending && (receiptCreated || draft.recovery.status === 'ready');
   const step = canDraft ? 2 : ocr.importId ? 1 : 0;
   const notice = receiptCreated ? 'Đã tạo phiếu nháp. Tiếp tục gửi duyệt trên chính phiếu này hoặc mở phiếu để chỉnh sửa.'
     : canDraft ? 'Kiểm tra số liệu rồi chọn lưu nháp hoặc gửi duyệt. Lưu nháp chưa tăng tồn.'
@@ -181,13 +214,14 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
   const complete = (submit: boolean) => {
     if (previousKey.current !== formKey || !parsedCode.success) return;
     void form.handleSubmit(values => completion.complete({ form: values, receiptCode: parsedCode.data, submit,
-      receivingSlotId: locations.selected?.id ?? null, refusedGoodsHandedBack: refusal.acknowledged,
+      receivingSlotId: selectedLocation?.id ?? null, refusedGoodsHandedBack: refusal.acknowledged,
       refusalEvidenceIds: refusal.files.map(file => file.id) }))();
   };
   const footer = reviewing ? <View style={styles.footer}>
     <TextField label="Mã phiếu nhận" value={receiptCode} editable={!locked} autoCapitalize="characters" maxLength={100}
-      onChangeText={value => setEnteredCode({ key: formKey, value })}
-      error={!parsedCode.success && enteredCode?.key === formKey ? parsedCode.error.issues[0]?.message : undefined} />
+      onChangeText={value => form.setValue('receiptCode', value, { shouldDirty: true })}
+      error={!parsedCode.success && enteredCode !== undefined ? parsedCode.error.issues[0]?.message : undefined} />
+    {!receiptCreated && <FormDraftStatus state={draft} disabled={busy || completion.pending} />}
     {ocr.codeSuggestion.isError && <AlertBanner title="Chưa lấy được mã gợi ý" description="Bạn có thể tự nhập mã phiếu nhận hoặc tải lại mã.">
       <Button label="Tải lại mã gợi ý" variant="outline" disabled={busy} onPress={() => void ocr.codeSuggestion.refetch()} />
     </AlertBanner>}
@@ -201,12 +235,12 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
     {ocr.reviewNeedsRefresh && <Button label="Tải lại kết quả kiểm tra" variant="outline" loading={ocr.documentImport.isFetching}
       disabled={busy || ocr.documentImport.isFetching} onPress={() => void ocr.refreshReview()} />}
     {canSubmit && <>
-      {hasAccepted && <Button label={locations.selected ? receivingStagingLabel(locations.selected.displayPath) : 'Chọn vị trí chờ cất hàng'}
-        accessibilityLabel="Chọn vị trí thực tế chờ cất hàng" variant="outline" disabled={busy || completion.pending} onPress={locations.open} />}
+      {hasAccepted && <Button label={selectedLocation ? receivingStagingLabel(selectedLocation.displayPath) : 'Chọn vị trí chờ cất hàng'}
+        accessibilityLabel="Chọn vị trí thực tế chờ cất hàng" variant="outline" disabled={busy || completion.pending || (!receiptCreated && draft.recovery.status !== 'ready')} onPress={locations.open} />}
       {locations.query.isError && hasAccepted && <AlertBanner title="Chưa tải được vị trí chờ cất" description={getApiErrorMessage(locations.query.error)}>
         <Button label="Tải lại vị trí" variant="outline" disabled={busy} onPress={() => void locations.query.refetch()} />
       </AlertBanner>}
-      {hasRefused && <RefusalEvidencePanel state={{ ...refusal, busy: refusal.busy || completion.busy || completion.pending }} />}
+      {hasRefused && <RefusalEvidencePanel state={{ ...refusal, busy: refusal.busy || completion.busy || completion.pending || (!receiptCreated && draft.recovery.status !== 'ready') }} />}
       <Text style={{ color: theme.textSecondary }}>Gửi duyệt xác nhận số hàng thực nhận vào tạm giữ chờ kiểm.</Text>
     </>}
     {completion.error && <AlertBanner title={completion.pending ? 'Cần kiểm tra lần gửi trước' : 'Chưa hoàn tất thao tác'} variant="destructive" description={completion.error} />}
@@ -222,7 +256,9 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
     {(receiptCreated || completion.pending) && <Button label="Mở phiếu nhận hàng" variant="outline" disabled={busy} onPress={() => router.replace({ pathname: '/(account)/receiving/[id]', params: { id: documentId } })} />}
     <Button label="Chọn tệp khác" variant="ghost" disabled={busy || receiptCreated || completion.pending || completion.checking || completion.creationUncertain} onPress={replaceDocument}
       renderIcon={color => <RotateCcw size={18} color={color} />} />
-    <LocationPicker state={locations} title="Vị trí chờ cất hàng" />
+    <LocationPicker state={locations} title="Vị trí chờ cất hàng" onChoose={location => {
+      locations.choose(location); form.setValue('receivingSlotId', location.id, { shouldDirty: true });
+    }} />
   </View> : undefined;
 
   return <SafeAreaView edges={['left', 'right', 'bottom']} style={[styles.root, { backgroundColor: theme.background }]}>

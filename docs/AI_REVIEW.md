@@ -1,3 +1,18 @@
+## 2026-12-07 — Review corrections before Mobile commit
+
+Fixed F1–F3: resume dirty autosave after transient suspension; repeated exit keep is idempotent after current-context validation; return refresh preserves drafts awaiting recovery choice. Added the three repro cases to the official suite: 375/375 passed, TypeScript and lint passed. Device acceptance remains pending; logout policy unchanged. Web implementation follows separately.
+
+## 2026-12-07 — Mobile unfinished-form recovery
+
+Implementer: Codex. State: READY_FOR_CODEX_REVIEW (self-verification; device acceptance pending). Branch: feat/huytv, baseline 97c899b. Not committed/pushed in this task.
+
+- Implemented the Mobile part of the approved form-recovery plan: OCR review/code/staging ID, customer/supplier return contents, unfinished picking-round line and transfer location/staging choices. Reused useFormDraft/SecureStore; no new dependencies or BE/FE changes. Existing command markers and API/stock semantics remain separate from content drafts.
+- Hardened shared persistence: reset/hydration cannot overwrite an older draft or leave an edit timer running; discarded/completed drafts invalidate queued writes; same-account new login invalidates callbacks; incomplete contents have structural readers; nested scan/evidence proof is removed on restoration. Explicit use of an inbound putaway plan remains an editable change eligible for autosave.
+- Twelve live drafts are not evicted silently. Expired ordinary records can free capacity; otherwise a user explicitly selects a non-pending record to remove. Size-limit failures remain visible without truncating rows. Added saved-on-device status and recovery/storage feedback to new integrations.
+- Verification: 372/372 scripted cases passed, tsc --noEmit and Expo lint passed. Includes regressions for lifecycle/debounce, quota/TTL/pending, incomplete schemas, uncollected picking line, plan application and existing workflow suites. Probe of 10/100/500-line OCR-shaped values confirms size errors at 100/500 for these samples; this is mock-storage verification, not native latency evidence.
+- GitNexus pre-change impact and detect_changes report CRITICAL aggregate scope because shared recovery is used by receiving, issue, count, transfer, relocation and reporting. Reviewed direct callers and tests. New files receive direct review because the prior graph does not index them. No independent agent review claimed.
+- See FORM_DRAFT_RECOVERY.md for field/contract matrix, logout limits and device checklist. Generic pending metadata is not enough to reconstruct every command after process death; unsupported workflows remain blocked for server/history reconciliation. Auth still clears local drafts at logout/sign-in. No deployed DB writes, migration, live-device tests, build or deployment.
+
 ## 2026-12-06 — Complete OCR review as draft or submit
 
 Implementer: Codex. State: READY_FOR_CODEX_REVIEW (self-verification). Branch: feat/huytv.

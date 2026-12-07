@@ -155,8 +155,10 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
   let effects = [];
   let selectedItemId = 'line-1';
   const completions = [];
+  let receiptCode;
   let resetHeader;
-  const form = { control: {}, formState: { errors: {}, isDirty: true }, reset(values) { resets++; resetHeader = values.header; }, setValue() {},
+  const form = { control: {}, formState: { errors: {}, isDirty: true }, reset(values) { resets++; resetHeader = values.header; receiptCode = values.receiptCode; },
+    setValue(name, value) { if (name === 'receiptCode') receiptCode = value; },
     handleSubmit: callback => () => callback({ lines: [{ confirmedQuantity: '2', damagedQuantity: '0' }] }) };
   const item = { status: 'ReadyForDraft', review: { lines: [{ sourceLineNumber: 1, inboundRequestItemId: 'line-1',
     extractedSku: 'BH-002', extractedProductName: 'Kính bo h trong sut', documentQuantity: 2, remainingQuantity: 0 }],
@@ -172,14 +174,14 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
     upload: {}, review: {}, draft: {}, codeSuggestion: { data: 'PNH000001' }, reset() { replacements++; } };
   const completion = { checking: false, pending: false, busy: false, done: false, complete: async value => { completions.push(value); } };
   const jsx = (type, props) => ({ type, props });
-  let exit = { async request(action) { confirmations++; await protection().discard(); action(); } };
+  let exit = { async request(action) { confirmations++; form.reset({ header: {} }); action(); } };
   const modules = {
     react: { memo: component => component, useCallback: callback => callback, useMemo: callback => callback(),
       useRef: value => refs[cursor++] ??= { current: value }, useEffect: effect => effects.push(effect),
       useState: value => { const i = cursor++; if (!(i in refs)) refs[i] = value; return [refs[i], next => { refs[i] = next; }]; } },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-hook-form': { useForm: () => form, useFieldArray: () => ({ fields: [] }),
-      useWatch: ({ name }) => name === 'header' ? {} : name === 'lines' ? [{ inboundRequestItemId: selectedItemId }] : false },
+      useWatch: ({ name }) => name === 'header' ? {} : name === 'lines' ? [{ inboundRequestItemId: selectedItemId }] : name === 'receiptCode' ? receiptCode : name === 'receivingSlotId' ? undefined : false },
     '@hookform/resolvers/zod': { zodResolver() {} },
     'expo-router': { router: { replace(route) { navigations.push(route); } } },
     'lucide-react-native': {},
@@ -187,6 +189,10 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '@/components/ui/alert-banner': { AlertBanner: 'AlertBanner' },
     '@/components/ui/button': { Button: 'Button' },
+    '@/components/form-draft-status': { FormDraftStatus: 'FormDraftStatus' },
+    '@/hooks/use-form-draft': { useFormDraft: () => ({ scope: 'scope', recovery: { status: 'ready' } }) },
+    '@/lib/form-draft-storage': { formDraftStorage: { remove: async () => {} } },
+    '@/lib/logger': { logger: { warn() {} } },
     '@/config/permission-codes': { P: {} },
     '@/features/receiving/hooks/use-receiving-locations': { useReceivingLocations: () => ({ query: {} }) },
     '@/features/receiving/hooks/use-refusal-evidence': { useRefusalEvidence: () => ({ files: [] }) },
@@ -223,7 +229,7 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
     effects.forEach(effect => effect()); return result;
   };
   const tree = render();
-  assert.equal(protection().dirty, true); assert.equal(resets, 0);
+  assert.equal(protection().busy, undefined); assert.equal(resets, 0);
   ocr.documentImport.data = { ...item }; render();
   assert.equal(resets, 0, 'background refresh must not discard edited values');
   const list = tree.props.children;

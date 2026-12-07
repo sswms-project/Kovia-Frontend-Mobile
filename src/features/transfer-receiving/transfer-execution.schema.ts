@@ -36,11 +36,14 @@ export const transferSuggestionsSchema = z.object({ items: z.array(z.object({ it
   isAiAssisted: z.boolean(), notice: text.nullable(), summary: text.nullable(), risks: z.array(text) });
 export type TransferSuggestions = z.infer<typeof transferSuggestionsSchema>;
 export type TransferReceiptEntry = z.infer<typeof submitTransferReceivingSchema>['entries'][number];
-export const transferReceiptDraftSchema = z.object({ action: z.enum(['Start', 'Receipt', 'PutAway']),
+export const transferReceiptContentSchema = z.object({ action: z.enum(['Start', 'Receipt', 'PutAway']),
+  locationId: text.max(100).optional(), locationCode: text.max(200).optional(),
+  damageLocationId: text.max(100).optional(), damageLocationCode: text.max(200).optional(), receivingChoice: text.max(100).optional(),
   keepAtReceiving: z.boolean().nullable().optional(),
   counts: z.record(z.string(), z.object({ good: text.max(20), damaged: text.max(20), missing: text.max(20), reason: text.max(50) })),
   scan: text.max(200), damageScan: text.max(200), productScan: text.max(200), putQuantity: text.max(20), note: text.max(500),
-}).superRefine((value, context) => {
+});
+export const transferReceiptDraftSchema = transferReceiptContentSchema.superRefine((value, context) => {
   const numeric = (input: string) => input.trim() ? Number(input.trim().replace(',', '.')) : Number.NaN;
   if (value.action === 'Receipt') {
     if (typeof value.keepAtReceiving !== 'boolean') context.addIssue({ code: 'custom', path: ['keepAtReceiving'], message: 'Chọn cách xử lý hàng đạt trước khi xác nhận.' });

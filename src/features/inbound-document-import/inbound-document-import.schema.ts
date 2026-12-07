@@ -88,6 +88,8 @@ export const reviewFormSchema = z.object({
   header: reviewFormHeaderSchema,
   acknowledgeWarehouseMismatch: z.boolean(),
   lines: z.array(reviewFormLineSchema).min(1, 'Chứng từ chưa có dòng hàng.'),
+  receiptCode: z.string().max(100).optional(),
+  receivingSlotId: z.string().optional(),
 }).superRefine((form, context) => {
   const seen = new Set<string>();
   form.lines.forEach((line, index) => {
@@ -96,6 +98,17 @@ export const reviewFormSchema = z.object({
       context.addIssue({ code: 'custom', path: ['lines', index, 'inboundRequestItemId'], message: 'Dòng hàng này đã được chọn ở dòng khác.' });
     seen.add(line.inboundRequestItemId);
   });
+});
+
+// Incomplete dates, quantities and unmatched lines must survive without passing submit validation.
+const draftText = z.string().max(5000);
+export const reviewDraftSchema = z.object({
+  header: z.object({ documentNumber: draftText, inboundRequestCode: draftText, supplierName: draftText,
+    documentDate: draftText, supplierDeliveryDate: draftText, warehouseCode: draftText, warehouseName: draftText }),
+  acknowledgeWarehouseMismatch: z.boolean(), receiptCode: draftText.optional(), receivingSlotId: draftText.optional(),
+  lines: z.array(z.object({ sourceLineNumber: z.number().int().positive(), inboundRequestItemId: draftText,
+    isLotTracked: z.boolean(), confirmedQuantity: draftText, damagedQuantity: draftText, exceptionReason: draftText,
+    lotNumber: draftText, manufacturedDate: draftText, expiryDate: draftText })).max(500),
 });
 
 export type ExtractedTextField = z.infer<typeof extractionSchema>['documentNumber'];

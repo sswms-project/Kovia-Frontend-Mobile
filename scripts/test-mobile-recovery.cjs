@@ -34,6 +34,74 @@ function fixture() {
   return { load, values, reject: callback => { rejectWrite = callback; } };
 }
 const draft = (scope = 'tenant:user:warehouse:document:line') => ({ scope, version: 'AQ==', pending: false, values: { quantity: '1,5', reason: 'Hàng thử nghiệm '.repeat(80) } });
+
+test('twelve live drafts are retained until explicit removal; pending cannot be removed for capacity', async () => {
+  const f = fixture(); const { formDraftStorage: storage, DraftStorageFullError } = f.load('src/lib/form-draft-storage.ts');
+  const scope = (number, owner = 'user') => JSON.stringify(['api', owner, `warehouse-${number}`, 'receipt', `document-${number}`, '']);
+  for (let number = 0; number < 12; number++) await storage.write({ ...draft(scope(number)), values: { number }, pending: number === 0 }, () => {});
+  await assert.rejects(storage.write(draft(scope(12)), () => {}), DraftStorageFullError);
+  for (let number = 0; number < 12; number++) assert.equal((await storage.read(scope(number))).values.number, number);
+  const entries = await storage.list(scope(12));
+  assert.equal(entries.length, 12); assert.equal(entries.filter(entry => entry.pending).length, 1);
+  assert.deepEqual(await storage.list(scope(12, 'other-user')), []);
+  await assert.rejects(storage.remove(scope(0)), /đối soát/);
+  await storage.remove(scope(1)); await storage.write(draft(scope(12)), () => {});
+  assert.equal((await storage.read(scope(0))).pending, true);
+  assert.ok(await storage.read(scope(12)));
+});
+
+test('expired ordinary drafts free capacity but expired pending markers survive', async () => {
+  const f = fixture(); const storage = f.load('src/lib/form-draft-storage.ts').formDraftStorage;
+  for (let number = 0; number < 12; number++) await storage.write({ ...draft(String(number)), values: {}, pending: number === 0 }, () => {});
+  for (const [key, value] of f.values) if (/\.[ab]\.0$/.test(key)) f.values.set(key, value.replace(/"savedAt":\d+/, '"savedAt":1'));
+  await storage.write({ ...draft('new'), values: {} }, () => {});
+  assert.equal((await storage.read('0')).pending, true); assert.equal(await storage.read('1'), null);
+  assert.ok(await storage.read('new'));
+});
+
+test('explicit removal invalidates already queued writes without affecting another scope', async () => {
+  const f = fixture(); const storage = f.load('src/lib/form-draft-storage.ts').formDraftStorage;
+  await storage.write(draft('target'), () => {}); await storage.write(draft('other'), () => {});
+  const oldWrite = storage.write({ ...draft('target'), values: { reason: 'late' } }, () => {});
+  const removed = storage.remove('target');
+  await assert.rejects(oldWrite, /kết thúc/); await removed;
+  assert.equal(await storage.read('target'), null); assert.ok(await storage.read('other'));
+  await storage.write(draft('target'), () => {}); assert.equal((await storage.read('target')).schemaVersion, 1);
+});
+
+test('draft readers preserve incomplete input while submit schemas still reject it', () => {
+  const f = fixture();
+  const { reviewDraftSchema, reviewFormSchema } = f.load('src/features/inbound-document-import/inbound-document-import.schema.ts');
+  const ocr = { header: Object.fromEntries(['documentNumber', 'inboundRequestCode', 'supplierName', 'documentDate', 'supplierDeliveryDate', 'warehouseCode', 'warehouseName'].map(key => [key, ''])),
+    acknowledgeWarehouseMismatch: false, receiptCode: 'MY-CODE', lines: [{ sourceLineNumber: 1, inboundRequestItemId: '', isLotTracked: true,
+      confirmedQuantity: '-', damagedQuantity: '', exceptionReason: '', lotNumber: '', manufacturedDate: '2026-', expiryDate: '' }] };
+  assert.equal(reviewDraftSchema.parse(ocr).lines[0].confirmedQuantity, '-'); assert.equal(reviewFormSchema.safeParse(ocr).success, false);
+  const { returnDraftSchema, returnFormSchema } = f.load('src/features/return-work/return-work.schema.ts');
+  const returned = returnDraftSchema.parse({ items: [], lines: [{ itemId: randomUUID(), deliveredQuantity: null, scannedSlotCode: 'old', scannedProductCode: 'old' }] });
+  assert.ok(Number.isNaN(returned.lines[0].deliveredQuantity)); assert.equal(returned.lines[0].scannedProductCode, null);
+  assert.equal(returnFormSchema.safeParse(returned).success, false);
+  const { transferReceiptContentSchema, transferReceiptDraftSchema } = f.load('src/features/transfer-receiving/transfer-execution.schema.ts');
+  const transfer = { action: 'Receipt', counts: { row: { good: '1,', damaged: '', missing: '', reason: '' } }, scan: '', damageScan: '', productScan: '', putQuantity: '', note: '' };
+  assert.equal(transferReceiptContentSchema.parse(transfer).counts.row.good, '1,');
+  assert.equal(transferReceiptDraftSchema.safeParse(transfer).success, false);
+});
+
+test('10/100/500-line storage probe reports bounded acceptance without truncating', async t => {
+  const f = fixture(); const storage = f.load('src/lib/form-draft-storage.ts').formDraftStorage;
+  for (const count of [10, 100, 500]) {
+    const value = { ...draft(`probe-${count}`), values: { lines: Array.from({ length: count }, (_, index) => ({
+      sourceLineNumber: index + 1, inboundRequestItemId: randomUUID(), isLotTracked: true, confirmedQuantity: '12',
+      damagedQuantity: '', exceptionReason: '', lotNumber: 'LOT-DEMO', manufacturedDate: '2026-12-', expiryDate: '',
+    })) } };
+    const started = performance.now(); const serialized = JSON.stringify(value);
+    const serializeMs = performance.now() - started; const writing = performance.now();
+    let result = 'saved';
+    try { await storage.write(value, () => {}); assert.equal((await storage.read(value.scope)).values.lines.length, count); }
+    catch (failure) { assert.match(failure.message, /vượt dung lượng/); assert.equal(await storage.read(value.scope), null); result = 'size-rejected'; }
+    t.diagnostic(JSON.stringify({ lines: count, characters: serialized.length, serializeMs: Number(serializeMs.toFixed(3)),
+      mockWriteReadMs: Number((performance.now() - writing).toFixed(3)), result, nativeSecureStoreMeasured: false }));
+  }
+});
 test('private draft round trip, scope separation and bounded SecureStore chunks', async () => {
   const f = fixture(); const storage = f.load('src/lib/form-draft-storage.ts').formDraftStorage;
   await storage.write(draft(), () => {});

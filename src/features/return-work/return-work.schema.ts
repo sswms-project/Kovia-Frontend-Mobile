@@ -57,6 +57,12 @@ export const deliveryLineSchema = z.object({ itemId: id, deliveredQuantity: z.nu
     context.addIssue({ code: 'custom', path: ['scannedProductCode'], message: 'Quét vị trí nguồn và mã hàng trước khi giao.' });
 });
 export const returnFormSchema = z.object({ items: z.array(restockLineSchema), lines: z.array(deliveryLineSchema) });
+export const returnDraftSchema = z.object({
+  items: z.array(z.object({ returnItemId: id, condition: conditionSchema, restockSlotId: id.nullable(),
+    scannedSlotCode: z.unknown().transform(() => null) })).max(500),
+  lines: z.array(z.object({ itemId: id, deliveredQuantity: z.number().finite().nullable().transform(value => value ?? Number.NaN),
+    scannedSlotCode: z.unknown().transform(() => null), scannedProductCode: z.unknown().transform(() => null) })).max(500),
+});
 const proof = { expectedVersion: text.min(1), taskId: id, taskVersion: text.min(1), commandId: id };
 export const returnCommandSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('Manage'), body: z.object({ taskId: id, documentVersion: text.min(1), taskVersion: text.min(1), commandId: id,

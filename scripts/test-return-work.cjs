@@ -216,7 +216,7 @@ test('customer changing condition clears location proof and selects only that co
   assert.equal(render().some(node => node.type === 'ScanCodeButton'), false);
 });
 
-function returnLoadFixture({ supplier = false, fresh = true, initial, pending = false } = {}) {
+function returnLoadFixture({ supplier = false, fresh = true, initial, pending = false, reviewDraft, reviewQuery } = {}) {
   const runtime = hooks(); let captured; const calls = []; let current = true;
   const selection = { identity: userId, warehouseId, signature: 'sig', revision: 1, transitioning: false };
   const profile = { id: userId, permissions: [P.WAREHOUSE_TASKS_VIEW_OWN, P.WAREHOUSE_TASKS_MANAGE_OWN, P.GOODS_RETURN_REQUESTS_VIEW, P.GOODS_RETURN_REQUESTS_RESTOCK, P.SUPPLIER_RETURNS_VIEW, P.SUPPLIER_RETURNS_DISPATCH] };
@@ -230,7 +230,7 @@ function returnLoadFixture({ supplier = false, fresh = true, initial, pending = 
     options: async () => { calls.push('options'); return { version: 'v1' }; },
   };
   const loadHooks = loader({ react: runtime.react,
-    '@tanstack/react-query': { useQuery: config => { captured = config; return { isFetching: true }; }, useQueryClient: () => ({ getQueryData: () => profile, getQueryState: () => undefined }) },
+    '@tanstack/react-query': { useQuery: config => { captured = config; return reviewQuery ?? { isFetching: true }; }, useQueryClient: () => ({ getQueryData: () => profile, getQueryState: () => undefined }) },
     'expo-crypto': { randomUUID }, '@/features/auth/auth.store': { useAuth: { getState: () => ({ signedIn: current }) } },
     '@/features/warehouse-access/hooks/use-warehouse-access': { useWarehouseAccess: () => ({ ready: true, selection, profile: { data: profile } }) },
     '@/features/warehouse-access/warehouse-access.store': { useWarehouseSelection: { getState: () => selection } },
@@ -240,10 +240,11 @@ function returnLoadFixture({ supplier = false, fresh = true, initial, pending = 
     '@/lib/api-error': { getApiErrorMessage: error => error.message },
     'react-hook-form': { useForm: () => ({ control: {}, reset() {} }), useFormState: () => ({ isDirty: false }) },
     './use-return-command': { useReturnCommand: () => ({ ready: true }) }, '../return-work.api': { returnWorkApi: api },
+    '@/hooks/use-form-draft': { useFormDraft: () => reviewDraft ?? ({ recovery: { status: 'ready' } }) },
   });
   const { useReturnWork } = loadHooks('src/features/return-work/hooks/use-return-work.ts');
   runtime.render(() => useReturnWork(supplier, taskId, documentId, fresh, initial === false ? undefined : { ...work, ...initial }));
-  return { calls, work, document, api, run: () => captured.queryFn({ signal: new AbortController().signal }),
+  return { render: () => runtime.render(() => useReturnWork(supplier, taskId, documentId, fresh)), calls, work, document, api, run: () => captured.queryFn({ signal: new AbortController().signal }),
     resolveDocument: () => resolveDocument(document), revoke: () => { current = false; } };
 }
 
@@ -271,4 +272,17 @@ test('opening still rejects changed assignment, document versions and account co
   await assert.rejects(version.run(), /Phiếu vừa thay đổi/);
   const context = returnLoadFixture({ pending: true }); const result = context.run();
   context.revoke(); context.resolveDocument(); await assert.rejects(result, /quyền trả hàng đã thay đổi/);
+});
+
+test('review probe: refreshing an untouched return form preserves a draft still awaiting recovery choice', async () => {
+  let removed = 0;
+  const reviewDraft = { recovery: { status: 'choice' }, discardForExit: async () => { removed++; }, retryRecovery() {} };
+  const reviewQuery = { isFetching: false, isSuccess: true };
+  const f = returnLoadFixture({ reviewDraft, reviewQuery });
+  f.work.executionStatus = 'InProgress';
+  reviewQuery.data = { work: f.work, document: f.document, options: null };
+  reviewQuery.refetch = async () => ({ data: reviewQuery.data, isError: false });
+  f.render(); f.render();
+  await f.render().reload();
+  assert.equal(removed, 0, 'refresh must not silently delete the pending recovery source');
 });
