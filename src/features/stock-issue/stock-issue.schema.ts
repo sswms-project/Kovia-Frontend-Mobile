@@ -48,6 +48,7 @@ export const pickingRoundRowSchema = pickFormSchema.omit({ scannedBarcode: true,
   .extend({ destinationStagingSlotId: id, destinationPath: text.max(1000) });
 export const pickingRoundRowsSchema = z.array(pickingRoundRowSchema).max(20, 'Mỗi lượt tối đa 20 nguồn hàng. Hãy đưa lượt này vào khu chờ xuất trước.');
 // Persist quantities separately from the scan proof that is valid only in the active session.
-export const pickingRoundDraftSchema = z.object({ rowsJson: text.max(12_000, 'Lượt quá lớn để giữ nháp an toàn. Hãy kết thúc lượt hiện tại.') });
+export const pickingRoundDraftSchema = z.object({ rowsJson: text.max(12_000, 'Lượt quá lớn để giữ nháp an toàn. Hãy kết thúc lượt hiện tại.'),
+  pendingLine: z.object({ itemId: id, stockId: id, quantity: text.max(100) }).nullable().optional() });
 export type PickingRoundRow = z.infer<typeof pickingRoundRowSchema>;
 export type PickingRoundDraft = z.infer<typeof pickingRoundDraftSchema>;

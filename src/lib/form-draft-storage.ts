@@ -8,15 +8,20 @@ const indexKey = 'kovia.form-drafts.v1';
 const chunkSize = 400;
 const maxChunks = 50;
 const lifetime = 24 * 60 * 60 * 1000;
+export class DraftStorageFullError extends Error {
+  constructor() { super('Đã đủ 12 bản lưu trên thiết bị. Chọn bỏ một bản nhập dở không còn cần; không thể bỏ lệnh đang chờ đối soát.'); }
+}
 const pointerSchema = z.object({ bank: z.enum(['a', 'b']), count: z.number().int().min(1).max(maxChunks) });
 export const pendingOperationSchema = z.object({ operation: z.string(), commandId: z.string().min(1), fingerprint: z.string().min(1),
   expectedVersion: z.string(), documentId: z.string(), receiptId: z.string().optional() });
 export type PendingOperation = z.infer<typeof pendingOperationSchema>;
-const draftSchema = z.object({ scope: z.string(), version: z.string(), savedAt: z.number(), pending: z.boolean(),
+const draftSchema = z.object({ schemaVersion: z.literal(1).default(1), scope: z.string(), version: z.string(), savedAt: z.number(), pending: z.boolean(),
   operation: pendingOperationSchema.optional(), values: z.record(z.string(), z.unknown()) });
 type Draft = z.infer<typeof draftSchema>;
 let chain: Promise<unknown> = Promise.resolve();
 let epoch = 0;
+const scopeEpochs = new Map<string, number>();
+const expired = (draft: Draft) => !draft.pending && (Date.now() - draft.savedAt > lifetime || draft.savedAt > Date.now());
 function serial<T>(operation: () => Promise<T>): Promise<T> {
   const result = chain.then(operation); chain = result.catch(() => undefined); return result;
 }
@@ -37,6 +42,19 @@ async function readKey(key: string): Promise<Draft | null> {
 }
 
 export const formDraftStorage = {
+  list: (scope: string) => serial(async () => {
+    const owner = z.array(z.string().nullable()).parse(JSON.parse(scope)).slice(0, 2);
+    const result: { scope: string; feature: string; documentId: string; warehouseId: string; savedAt: number; pending: boolean }[] = [];
+    for (const key of await index()) {
+      const draft = await readKey(key);
+      if (!draft || expired(draft)) continue;
+      const parts = z.array(z.string().nullable()).safeParse(JSON.parse(draft.scope));
+      if (!parts.success || owner.some((value, position) => value !== parts.data[position])) continue;
+      result.push({ scope: draft.scope, feature: parts.data[3] ?? '', documentId: parts.data[4] ?? '',
+        warehouseId: parts.data[2] ?? '', savedAt: draft.savedAt, pending: draft.pending });
+    }
+    return result.sort((left, right) => left.savedAt - right.savedAt);
+  }),
   pendingReturnTask: (context: readonly [string, string, string], taskId: string, supplier: boolean) => serial(async () => {
     for (const key of await index()) {
       const draft = await readKey(key);
@@ -54,7 +72,7 @@ export const formDraftStorage = {
     const draft = await readKey(key);
     if (!draft) return null;
     if (draft.scope !== scope) throw new Error('Bản nháp không thuộc phiên hiện tại.');
-    if (!draft.pending && (Date.now() - draft.savedAt > lifetime || draft.savedAt > Date.now())) {
+    if (expired(draft)) {
       await erase(key); return null;
     }
     return draft;
@@ -71,34 +89,40 @@ export const formDraftStorage = {
     }
     return result;
   }),
-  write: (draft: Omit<Draft, 'savedAt'>, assertCurrent: () => void, resolvedPrevious = false) => {
+  write: (draft: Omit<Draft, 'savedAt' | 'schemaVersion'>, assertCurrent: () => void, resolvedPrevious = false) => {
     const originalEpoch = epoch;
+    const originalScopeEpoch = scopeEpochs.get(draft.scope);
     return serial(async () => {
-      const guard = () => { if (epoch !== originalEpoch) throw new Error('Phiên lưu nháp đã kết thúc.'); assertCurrent(); };
+      const guard = () => {
+        if (epoch !== originalEpoch || scopeEpochs.get(draft.scope) !== originalScopeEpoch) throw new Error('Phiên lưu nháp đã kết thúc.');
+        assertCurrent();
+      };
       guard();
       if (!(await SecureStore.isAvailableAsync())) throw new Error('Thiết bị chưa hỗ trợ lưu nháp an toàn.');
-      const text = JSON.stringify({ ...draft, savedAt: Date.now() });
+      const text = JSON.stringify({ ...draft, schemaVersion: 1, savedAt: Date.now() });
       const count = Math.ceil(text.length / chunkSize);
-      if (count > maxChunks) throw new Error('Form quá lớn để lưu nháp trên thiết bị. Hãy lưu phiếu lên máy chủ.');
+      if (count > maxChunks) throw new Error('Nội dung phiếu vượt dung lượng lưu trên thiết bị. Giữ màn hình mở và hoàn tất online hoặc lưu nháp lên máy chủ nếu có.');
       const key = await digest(draft.scope); guard();
       const existing = await readKey(key);
       if (existing?.pending && !resolvedPrevious && (!draft.pending ||
         existing.operation?.commandId !== draft.operation?.commandId || existing.operation?.fingerprint !== draft.operation?.fingerprint))
         throw new Error('Cần đối soát lệnh đang chờ trước khi thay đổi bản nháp.');
       const keys = await index();
+      if (!keys.includes(key) && keys.length === 12) {
+        for (let position = keys.length - 1; position >= 0; position--) {
+          const stored = await readKey(keys[position]);
+          if (!stored || expired(stored)) { guard(); await erase(keys.splice(position, 1)[0]); }
+        }
+      }
       if (!keys.includes(key)) {
         if (keys.length === 12) {
-          let removable = -1;
-          for (let position = 0; position < keys.length; position++) {
-            if (!(await readKey(keys[position]))?.pending) { removable = position; break; }
-          }
-          if (removable < 0) throw new Error('Chưa đủ chỗ bảo toàn lệnh. Vui lòng đối soát các chứng từ đang chờ trước khi gửi thêm.');
-          await erase(keys.splice(removable, 1)[0]);
+          throw new DraftStorageFullError();
         }
         keys.push(key);
         // Register before writing chunks so logout also removes an interrupted write.
-        await SecureStore.setItemAsync(indexKey, JSON.stringify(keys), options);
       }
+      guard();
+      await SecureStore.setItemAsync(indexKey, JSON.stringify(keys), options);
       const previous = pointerSchema.safeParse(JSON.parse(await SecureStore.getItemAsync(`${key}.pointer`) ?? 'null'));
       const bank = previous.success && previous.data.bank === 'a' ? 'b' : 'a';
       for (let number = 0; number < count; number++) {
@@ -109,11 +133,19 @@ export const formDraftStorage = {
       await SecureStore.setItemAsync(`${key}.pointer`, JSON.stringify({ bank, count }), options);
     });
   },
-  remove: (scope: string, resolved = false) => serial(async () => {
-    const key = await digest(scope);
-    if (!resolved && (await readKey(key))?.pending) throw new Error('Chưa thể xóa thông tin lệnh chưa được đối soát.');
-    await erase(key);
-  }),
+  remove: (scope: string, resolved = false, assertCurrent: () => void = () => undefined) => {
+    try { assertCurrent(); } catch (failure) { return Promise.reject(failure); }
+    scopeEpochs.set(scope, (scopeEpochs.get(scope) ?? 0) + 1);
+    return serial(async () => {
+      assertCurrent();
+      const key = await digest(scope);
+      if (!resolved && (await readKey(key))?.pending) throw new Error('Chưa thể xóa thông tin lệnh chưa được đối soát.');
+      assertCurrent();
+      await erase(key);
+      const keys = (await index()).filter(value => value !== key);
+      await SecureStore.setItemAsync(indexKey, JSON.stringify(keys), options);
+    });
+  },
   resolvePending: (scope: string, expected: PendingOperation, assertCurrent: () => void) => serial(async () => {
     assertCurrent();
     const key = await digest(scope);
@@ -122,6 +154,7 @@ export const formDraftStorage = {
     if (!existing) return;
     if (existing.scope !== scope || !existing.pending || JSON.stringify(existing.operation) !== JSON.stringify(expected))
       throw new Error('Lệnh đang chờ đã thay đổi. Vui lòng kiểm tra lại trước khi đối soát.');
+    scopeEpochs.set(scope, (scopeEpochs.get(scope) ?? 0) + 1);
     await erase(key);
   }),
   clear: () => {

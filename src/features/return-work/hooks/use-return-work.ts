@@ -10,6 +10,7 @@ import { useWarehouseAccess } from '@/features/warehouse-access/hooks/use-wareho
 import { profileQueryKey, warehouseSnapshot } from '@/features/warehouse-access/warehouse-access';
 import { useWarehouseSelection } from '@/features/warehouse-access/warehouse-access.store';
 import { useExitProtection } from '@/hooks/use-screen-exit';
+import { useFormDraft } from '@/hooks/use-form-draft';
 import { API_BASE_URL } from '@/lib/api';
 import { formDraftStorage } from '@/lib/form-draft-storage';
 import { getApiErrorMessage } from '@/lib/api-error';
@@ -17,7 +18,7 @@ import { nonEmptyDotNetGuidSchema } from '@/lib/dotnet-guid.schema';
 import { taskActionReasonSchema, type TaskActionReasonFormValues } from '@/features/warehouse-task/warehouse-task.schema';
 import { returnWorkApi } from '../return-work.api';
 import { assertCustomerReturn, assertReturnWork, assertSupplierReturn, confirmedReturnData, hasReturnPermissions } from '../return-work';
-import { conditionSchema, returnFormSchema, type ReturnCommand, type ReturnForm, type ReturnWork } from '../return-work.schema';
+import { conditionSchema, returnDraftSchema, returnFormSchema, type ReturnCommand, type ReturnForm, type ReturnWork } from '../return-work.schema';
 import { useReturnCommand } from './use-return-command';
 
 export function useReturnTask(supplier: boolean, taskId: string) {
@@ -95,9 +96,26 @@ export function useReturnWork(supplier: boolean, taskId: string, documentId: str
   const conflict = !!snapshot && !!query.data && (snapshot.work.documentVersion !== query.data.work.documentVersion || snapshot.work.taskVersion !== query.data.work.taskVersion);
   const fresh = taskFresh && query.isSuccess && !query.isFetching && !conflict;
   const locked = command.busy || command.pending || !command.ready || !fresh || completed;
-  const canEdit = !locked && !!snapshot?.work.canComplete && snapshot.work.executionStatus === 'InProgress';
-  useExitProtection(() => ({ busy: command.busy, dirty: !completed && !command.pending && isDirty,
-    discard: async () => { form.reset(); } }));
+  const draft = useFormDraft({ form, feature: supplier ? 'supplier-return-content' : 'customer-return-content',
+    documentId, lineId: taskId,
+    version: snapshot ? JSON.stringify([snapshot.work.documentVersion, snapshot.work.taskVersion, snapshot.work.assignedTo, snapshot.work.executionStatus]) : undefined,
+    enabled: !!snapshot && !!snapshot.work.canComplete && snapshot.work.executionStatus === 'InProgress' && !completed,
+    suspended: command.busy || command.pending || !fresh,
+    assertCurrent: () => {
+      assertCurrent();
+      if (!fresh || !snapshot?.work.canComplete || snapshot.work.executionStatus !== 'InProgress') throw new Error('Phiếu hoặc phân công đã thay đổi. Tải lại để đối chiếu.');
+    },
+    readValues: values => {
+      const restored = returnDraftSchema.parse(values);
+      const current = defaults(snapshot!);
+      if (JSON.stringify(restored.items.map(item => item.returnItemId)) !== JSON.stringify(current.items.map(item => item.returnItemId)) ||
+        JSON.stringify(restored.lines.map(item => item.itemId)) !== JSON.stringify(current.lines.map(item => item.itemId)))
+        throw new Error('Các dòng hàng đã thay đổi. Không khôi phục bản lưu vào phiếu này.');
+      return restored;
+    },
+  });
+  const canEdit = !locked && !!snapshot?.work.canComplete && snapshot.work.executionStatus === 'InProgress' && draft.recovery.status === 'ready';
+  useExitProtection(() => ({ busy: command.busy }));
   function proof() {
     assertCurrent();
     if (!fresh || !snapshot?.work.taskId || !snapshot.work.taskVersion) throw new Error('Tải lại công việc trước khi thao tác.');
@@ -137,11 +155,14 @@ export function useReturnWork(supplier: boolean, taskId: string, documentId: str
     const accepted = await command.run(original);
     setReasonAction(null);
     if (!accepted) return;
+    let cleanupNotice = '';
+    try { if (original.kind !== 'Manage') await draft.clear(); }
+    catch { cleanupNotice = ' Chưa dọn được bản nhập dở trên thiết bị; kiểm tra trạng thái phiếu trước khi thao tác tiếp.'; }
     setConfirmation(null); form.reset(form.getValues());
     const terminal = original.kind !== 'Manage' || original.body.action === 'Return';
     if (terminal) {
       if (snapshot && original.kind !== 'Manage') setSnapshot(confirmedReturnData(snapshot, original));
-      setCompleted(true); setNotice(original.kind === 'Manage' ? 'Đã trả công việc về quản lý.' : supplier ? 'Đã ghi nhận hàng giao trả nhà cung cấp.' : 'Đã nhận và cất hàng khách trả.');
+      setCompleted(true); setNotice((original.kind === 'Manage' ? 'Đã trả công việc về quản lý.' : supplier ? 'Đã ghi nhận hàng giao trả nhà cung cấp.' : 'Đã nhận và cất hàng khách trả.') + cleanupNotice);
     }
     // Writes are acknowledged before refreshing. A failed read is never shown as a failed write.
     await Promise.all([client.invalidateQueries({ queryKey: ['warehouse', identity, warehouseId, revision], refetchType: 'none' }),
@@ -152,10 +173,15 @@ export function useReturnWork(supplier: boolean, taskId: string, documentId: str
       setNotice(original.kind === 'Manage' && original.body.action === 'Pause' ? 'Đã tạm dừng công việc. Nội dung chưa xác nhận chưa được ghi nhận vào tồn kho.' : 'Đã bắt đầu công việc. Kiểm tra từng dòng hàng bên dưới.');
     }
   }
-  return { access, query, data: snapshot, form, reasonForm, reasonAction, setReasonAction, command, confirmation,
+  return { access, query, data: snapshot, form, reasonForm, reasonAction, setReasonAction, command, confirmation, draft,
     setConfirmation, notice, conflict, locked, canEdit, completed, isDirty, review, manage, confirm,
     reload: async () => { if (command.busy || command.pending) return; if (!command.ready) command.retryRecovery();
-      const result = await query.refetch(); if (result.data && !result.isError) load(result.data); },
+      const result = await query.refetch(); if (result.data && !result.isError) {
+        try {
+          if (draft.recovery.status === 'ready' && snapshot?.work.canComplete && snapshot.work.executionStatus === 'InProgress' && !completed) await draft.discardForExit();
+          load(result.data); draft.retryRecovery();
+        } catch (failure) { setNotice(getApiErrorMessage(failure)); }
+      } },
     openReason: (action: 'Pause' | 'Return') => { reasonForm.reset({ reason: '' }); setReasonAction(action); },
   };
 }

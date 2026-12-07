@@ -42,6 +42,7 @@ export function usePickingRound(documentId: string, context: ReturnType<typeof u
   } });
   const roundForm = useForm<PickingRoundDraft>({ resolver: zodResolver(pickingRoundDraftSchema), defaultValues: { rowsJson: '[]' } });
   const rowsJson = useWatch({ control: roundForm.control, name: 'rowsJson' }) ?? '[]';
+  const pendingLine = useWatch({ control: roundForm.control, name: 'pendingLine' }) ?? null;
   let rows: PickingRoundRow[] = [];
   let draftError: string | null = null;
   try { rows = readPickingRound(rowsJson); } catch { draftError = 'Dữ liệu lượt không hợp lệ. Giữ nguyên để đối soát, không gửi lượt này.'; }
@@ -61,10 +62,20 @@ export function usePickingRound(documentId: string, context: ReturnType<typeof u
   };
   const draft = useFormDraft({ form: roundForm, feature: 'issue-pick-round', documentId,
     version: session?.version, enabled: current && context.canView, assertCurrent: assertContext,
+    readValues: values => { const restored = pickingRoundDraftSchema.parse(values); readPickingRound(restored.rowsJson); return restored; },
+    onRestored: () => { verification.current++; lastSource.current = null; setProofs({}); setEditor(null); setOpen(true); },
     onStaleDraft: version => {
       setSession(previous => previous?.key === latest.current.contextKey ? { ...previous, version } : previous);
       verification.current++; setProofs({}); setEditor(null);
     } });
+  useEffect(() => {
+    const unsubscribe = form.subscribe({ formState: { values: true }, callback: ({ values, name }) => {
+      if (name !== 'pickedQuantity' || !editor || !current || blocked || pending.current || draft.recovery.status !== 'ready') return;
+      roundForm.setValue('pendingLine', { itemId: editor.item.id, stockId: values.inventoryStockId ?? '',
+        quantity: Number.isFinite(values.pickedQuantity) ? String(values.pickedQuantity) : '' }, { shouldDirty: true });
+    } });
+    return unsubscribe;
+  }, [form, roundForm, editor, current, blocked, draft.recovery.status]);
   useEffect(() => {
     if (current && writtenRows.current !== rowsJson) {
       // Restoring a draft opens its overview; it cannot inherit an editor or scan proof from another load.
@@ -87,10 +98,9 @@ export function usePickingRound(documentId: string, context: ReturnType<typeof u
   }, [form]);
   useExitProtection(() => ({ busy: lock.current, dirty: current && form.formState.isDirty,
     keep: async () => {
-      if (form.formState.isDirty) throw new Error('Ghi nhận tạm dòng đang nhập hoặc bỏ thay đổi dòng trước khi giữ lượt.');
       await draft.flushForExit();
     },
-    discard: async () => { form.reset(); },
+    discard: async () => { roundForm.setValue('pendingLine', null, { shouldDirty: true }); form.reset(); },
   }));
 
   async function prepare(item: StockIssueItem, inventoryStockId: string, allRows: readonly PickingRoundRow[], version: string) {
@@ -111,7 +121,10 @@ export function usePickingRound(documentId: string, context: ReturnType<typeof u
     const reusable = lastSource.current;
     const scannedSlotCode = reusable?.key === key && reusable.version === version && reusable.slotId === source.slotId ? reusable.code : '';
     if (!scannedSlotCode) lastSource.current = null;
-    form.reset({ stockIssueRequestItemId: item.id, inventoryStockId, pickedQuantity: existing?.pickedQuantity ?? Number.NaN,
+    const pendingLine = roundForm.getValues('pendingLine');
+    const quantity = pendingLine?.itemId === item.id && pendingLine.stockId === inventoryStockId
+      ? pendingLine.quantity.trim() ? Number(pendingLine.quantity) : Number.NaN : existing?.pickedQuantity ?? Number.NaN;
+    form.reset({ stockIssueRequestItemId: item.id, inventoryStockId, pickedQuantity: quantity,
       scannedSlotCode, scannedBarcode: '', destinationStagingSlotId: destination.slotId, scannedStagingSlotCode: '' });
     setEditor({ item: adjusted, sourcePath: formatInventoryLocation(source), destinationPath: destination.path, destinationId: destination.slotId,
       key: `${item.id}:${inventoryStockId}` });
@@ -119,6 +132,10 @@ export function usePickingRound(documentId: string, context: ReturnType<typeof u
 
   async function beginPick(item: StockIssueItem, inventoryStockId: string) {
     if (lock.current || pending.current?.key === context.contextKey || !context.allowed('Pick') || !context.detail.data?.version || committedHere) return;
+    const unfinished = roundForm.getValues('pendingLine');
+    if (current && unfinished && (unfinished.itemId !== item.id || unfinished.stockId !== inventoryStockId)) {
+      setOpen(true); setNotice('Có dòng đang nhập dở. Tiếp tục hoặc bỏ thay đổi dòng đó trước khi chuyển sang nguồn khác.'); return;
+    }
     lock.current = true; setBusy(true);
     lastSource.current = null;
     try {
@@ -165,6 +182,7 @@ export function usePickingRound(documentId: string, context: ReturnType<typeof u
         const saved = writePickingRound(nextRows);
         writtenRows.current = saved;
         roundForm.setValue('rowsJson', saved, { shouldDirty: true });
+        roundForm.setValue('pendingLine', null, { shouldDirty: true });
         setProofs(nextProofs); form.reset(); setEditor(null); setNotice(null);
         const source = editor.item.pickLocations.find(location => location.inventoryStockId === values.inventoryStockId);
         // Only a fully identified slot QR can be carried directly to the adjacent product at that same slot.
@@ -179,6 +197,7 @@ export function usePickingRound(documentId: string, context: ReturnType<typeof u
 
   async function submit() {
     if (lock.current || draftError || !session) return;
+    if (roundForm.getValues('pendingLine')) { setNotice('Còn dòng đang nhập dở. Kiểm tra và ghi nhận tạm hoặc bỏ thay đổi dòng trước khi xác nhận lượt.'); return; }
     lock.current = true; setBusy(true); setNotice(null);
     const sendingKey = session.key;
     const generation = verification.current;
@@ -258,7 +277,7 @@ export function usePickingRound(documentId: string, context: ReturnType<typeof u
   function leaveLine(action: () => void) {
     if (lock.current || pending.current) return;
     const proceed = () => {
-      try { assertEditable(); form.reset(); setEditor(null); action(); }
+      try { assertEditable(); roundForm.setValue('pendingLine', null, { shouldDirty: true }); form.reset(); setEditor(null); action(); }
       catch (failure) { setNotice(getApiErrorMessage(failure)); }
     };
     if (!form.formState.isDirty) { proceed(); return; }
@@ -268,11 +287,24 @@ export function usePickingRound(documentId: string, context: ReturnType<typeof u
   }
   async function continuePicking(exclude: readonly string[] = skipped) {
     if (lock.current || blocked || !context.detail.data) return;
+    const unfinished = roundForm.getValues('pendingLine');
+    if (unfinished) {
+      const item = context.detail.data.items.find(item => item.id === unfinished.itemId);
+      if (item) await beginPick(item, unfinished.stockId);
+      else setNotice('Dòng nhập dở không còn trong phiếu. Đối chiếu lại trước khi tiếp tục.');
+      return;
+    }
     const next = remainingPickingQueue(context.detail.data, rows).find(({ item, location }) => !exclude.includes(`${item.id}:${location.inventoryStockId}`));
     if (next) await beginPick(next.item, next.location.inventoryStockId);
     else setNotice('Không còn nguồn chưa gom trong lượt này. Xác nhận phần đã đưa tới khu chờ xuất, hoặc mở lại nguồn từ danh sách phiếu.');
   }
-  return { form, rows: current ? rows : [], proofs, editor: current && !stale ? editor : null, visible: current && open,
+  return { form, draft, hasPendingLine: current && !!pendingLine,
+    resumePendingLine: () => {
+      const item = context.detail.data?.items.find(item => item.id === pendingLine?.itemId);
+      if (item && pendingLine) void beginPick(item, pendingLine.stockId);
+      else setNotice('Dòng đang nhập không còn trong phiếu. Đối chiếu với quản lý trước khi tiếp tục.');
+    },
+    rows: current ? rows : [], proofs, editor: current && !stale ? editor : null, visible: current && open,
     hasDraft: closedDraftKey === context.contextKey,
     busy, blocked, pending: current && uncertain, notice: current || committed?.key === context.contextKey ? notice : null, stale, draftError,
     beginPick, collect, submit, remove,
@@ -287,7 +319,7 @@ export function usePickingRound(documentId: string, context: ReturnType<typeof u
       lastSource.current = null; form.reset(); setEditor(null); setOpen(false);
       if (!pending.current) {
         // Ending this draft subscription resets its stopped flag when the stored round is reopened.
-        setClosedDraftKey(rows.length ? session?.key ?? null : null);
+        setClosedDraftKey(rows.length || pendingLine ? session?.key ?? null : null);
         setSession(null); setProofs({});
       }
     },

@@ -8,6 +8,7 @@ import { AlertBanner } from '@/components/ui/alert-banner';
 import { Button } from '@/components/ui/button';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { TextField } from '@/components/ui/text-field';
+import { FormDraftStatus } from '@/components/form-draft-status';
 import { FontFamily, Radius } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useFormDraft } from '@/hooks/use-form-draft';
@@ -21,7 +22,7 @@ import { codesMatch, matchesWarehouseLocation } from '@/features/scanner/warehou
 
 import type { useTransferReceiving } from '../hooks/use-transfer-receiving';
 import { useTransferReceiptExecution } from '../hooks/use-transfer-receipt-execution';
-import { transferReceiptDraftSchema, type TransferReceiptDraft, type TransferExecutionSlot, type TransferReceiptEntry } from '../transfer-execution.schema';
+import { transferReceiptContentSchema, transferReceiptDraftSchema, type TransferReceiptDraft, type TransferExecutionSlot, type TransferReceiptEntry } from '../transfer-execution.schema';
 import type { TransferPutAwayRow, TransferReceivingMode } from '../transfer-receiving.schema';
 import { TransferLocationSelector } from './transfer-location-selector';
 import { transferReceivingApi } from '../transfer-receiving.api';
@@ -41,7 +42,12 @@ export function TransferReceiptEditor({ state, transferId, shipmentId, mode, chi
     action: 'Start', keepAtReceiving: null, counts: {}, scan: '', damageScan: '', productScan: '', putQuantity: '', note: '',
   } });
   const [location, setLocation] = useState<TransferExecutionSlot | null>(null);
-  const [receivingChoice, setReceivingChoice] = useState('');
+  const receivingChoice = useWatch({ control: form.control, name: 'receivingChoice' }) ?? '';
+  const setReceivingChoice = (value: string) => form.setValue('receivingChoice', value, { shouldDirty: true });
+  const savedLocationId = useWatch({ control: form.control, name: 'locationId' });
+  const savedLocationCode = useWatch({ control: form.control, name: 'locationCode' });
+  const savedDamageId = useWatch({ control: form.control, name: 'damageLocationId' });
+  const savedDamageCode = useWatch({ control: form.control, name: 'damageLocationCode' });
   const scan = useWatch({ control: form.control, name: 'scan' });
   const setScan = (value: string) => form.setValue('scan', value, { shouldDirty: true });
   const [damageLocation, setDamageLocation] = useState<TransferExecutionSlot | null>(null);
@@ -67,13 +73,19 @@ export function TransferReceiptEditor({ state, transferId, shipmentId, mode, chi
   const staged = (data?.receipt.outboundStagingFlowVersion ?? 0) > 0;
   const receivingSlotId = receivingChoice || data?.receipt.stagingPoints?.suggestedSlotId || '';
   const receivingPoint = data?.receipt.stagingPoints?.items.find(point => point.slotId === receivingSlotId);
+  const beforeStart = mode === 'Receive' && data?.receipt.status === 'InTransit';
+  const draftVersion = open ? version : execution.target?.body.expectedVersion ?? (beforeStart ? data?.receipt.version ?? undefined : undefined);
   const draft = useFormDraft({ form, feature: mode === 'PutAway' ? 'transfer-putaway' : 'transfer-receipt', documentId: `${transferId}:${shipmentId}`,
-    lineId: open && putRow ? countKey(putRow.lineId, putRow.lotId) : undefined, version: open ? version : execution.target?.body.expectedVersion,
-    enabled: (open || !!execution.target) && state.canView && !!state.access.profile.data?.permissions.includes(P.TRANSFERS_RECEIVE),
-    assertCurrent: () => execution.assertCurrent(open ? version : execution.target?.body.expectedVersion ?? '') });
+    lineId: open && putRow ? countKey(putRow.lineId, putRow.lotId) : undefined, version: draftVersion,
+    enabled: (open || beforeStart || !!execution.target) && state.canView && !!state.access.profile.data?.permissions.includes(P.TRANSFERS_RECEIVE),
+    assertCurrent: () => execution.assertCurrent(draftVersion ?? ''),
+    readValues: values => transferReceiptContentSchema.parse(values),
+    onRestored: () => { setLocation(null); setDamageLocation(null); },
+  });
   useEffect(() => { persistence.current = draft; });
-  const busy = execution.mutation.isPending;
-  useExitProtection(() => ({ busy, dirty: !open && form.formState.isDirty, discard: async () => { form.reset(); } }));
+  const sending = execution.mutation.isPending;
+  const busy = sending || ((open || beforeStart) && draft.recovery.status !== 'ready');
+  useExitProtection(() => ({ busy: sending }));
   const close = useModalExit(() => { setOpen(false); execution.cancel(); });
   const lots = data?.receipt.lines.flatMap(line => line.lots.map(lot => ({ line, lot, key: countKey(line.lineId, lot.lotId) }))) ?? [];
   const hasDamage = lots.some(row => actual(counts[row.key]?.damaged ?? '0') > 0);
@@ -95,10 +107,10 @@ export function TransferReceiptEditor({ state, transferId, shipmentId, mode, chi
     }} />;
   function openReceipt() {
     if (!data?.receipt.version) return;
-    setVersion(data.receipt.version); setError(null); setPutRow(null);
+    setVersion(data.receipt.version); setError(null); setPutRow(null); setDamageLocation(null);
     form.reset({ action: 'Receipt', keepAtReceiving: false, counts: Object.fromEntries(lots.map(row => [row.key, { good: '', damaged: '0', missing: '0', reason: '' }])),
       scan: '', damageScan: '', productScan: '', putQuantity: '', note: '' });
-    setOpen(true);
+    setOpen(true); draft.retryRecovery();
   }
   function openPutAway(row: TransferPutAwayRow) {
     if (!data?.receipt.version) return;
@@ -148,10 +160,12 @@ export function TransferReceiptEditor({ state, transferId, shipmentId, mode, chi
   return <>{!open && children(<View style={styles.section}>
     {execution.notice && <AlertBanner title={execution.notice} />}
     {mode === 'Receive' && data.receipt.status === 'InTransit' && <>
+      <FormDraftStatus state={draft} disabled={sending} />
       {staged ? <StagingPointField label="Điểm chờ nhận thực tế" points={data.receipt.stagingPoints} value={receivingSlotId}
         disabled={busy || !execution.allowed('Start')} onChange={setReceivingChoice} /> : <>
         <TransferLocationSelector warehouseId={data.document.destinationWarehouseId} scopeKey={execution.key} title="Vị trí thực tế nhận hàng"
-          selected={location} onSelect={setLocation} disabled={busy || !execution.allowed('Start')} />
+          selected={location} restore={savedLocationId && savedLocationCode ? { id: savedLocationId, code: savedLocationCode } : undefined} onResolved={setLocation}
+          onSelect={slot => { setLocation(slot); form.setValue('locationId', slot.id, { shouldDirty: true }); form.setValue('locationCode', slot.code, { shouldDirty: true }); }} disabled={busy || !execution.allowed('Start')} />
         <TextField label="Quét hoặc nhập mã vị trí nhận" value={scan} onChangeText={setScan} editable={!busy} maxLength={200} autoCapitalize="characters"
           labelAccessory={scanLocation(location, setScan)} />
       </>}
@@ -167,15 +181,18 @@ export function TransferReceiptEditor({ state, transferId, shipmentId, mode, chi
     </View>)}
     {open && <View style={styles.root}>
       <View style={[styles.root, { backgroundColor: theme.background }]}>
-        <Button label="Về đối chiếu phiếu" variant="ghost" disabled={busy} onPress={close} />
+        <Button label="Về đối chiếu phiếu" variant="ghost" disabled={sending} onPress={close} />
         <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <FlatList style={styles.root} data={putRow ? [] : lots} keyExtractor={row => row.key} contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled" ListHeaderComponent={<View style={styles.section}>
             <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{putRow ? `Cất ${putRow.sku}` : 'Ghi kết quả kiểm hàng thực tế'}</Text>
+            <FormDraftStatus state={draft} disabled={sending} />
             {state.realtime.changed && <AlertBanner title="Phiếu điều chuyển có cập nhật" description="Số liệu đang nhập được giữ lại. Quay về và tải lại trước khi gửi." />}
             {error && <AlertBanner variant="destructive" title={error} />}
             {putRow ? <>
-              <TransferLocationSelector warehouseId={data.document.destinationWarehouseId} scopeKey={execution.key} title="Vị trí thực cất" selected={location} onSelect={setLocation} disabled={busy} />
+              <TransferLocationSelector warehouseId={data.document.destinationWarehouseId} scopeKey={execution.key} title="Vị trí thực cất" selected={location}
+                restore={savedLocationId && savedLocationCode ? { id: savedLocationId, code: savedLocationCode } : undefined} onResolved={setLocation}
+                onSelect={slot => { setLocation(slot); form.setValue('locationId', slot.id, { shouldDirty: true }); form.setValue('locationCode', slot.code, { shouldDirty: true }); }} disabled={busy || draft.recovery.status !== 'ready'} />
               <TextField label={`Số thực cất (${putRow.baseUnitName})`} value={putQuantity} onChangeText={setPutQuantity} keyboardType="decimal-pad" editable={!busy} />
               <TextField label="Quét hoặc nhập mã vị trí đích" value={scan} onChangeText={setScan} maxLength={100} editable={!busy} autoCapitalize="characters"
                 labelAccessory={scanLocation(location, setScan)} />
@@ -227,7 +244,9 @@ export function TransferReceiptEditor({ state, transferId, shipmentId, mode, chi
               </Pressable>
               <Text style={[styles.hint, { color: theme.textSecondary }]}>Tick: hàng đạt có thể được lấy trực tiếp theo FEFO tại khu nhận. Không tick: hàng tiếp tục chờ cất. Hàng hỏng luôn được cách biệt.</Text>
               {hasDamage && <>
-                <TransferLocationSelector warehouseId={data.document.destinationWarehouseId} scopeKey={execution.key} title="Vị trí thực tế cách biệt hàng hỏng" selected={damageLocation} onSelect={setDamageLocation} disabled={busy} includeIsolation />
+                  <TransferLocationSelector warehouseId={data.document.destinationWarehouseId} scopeKey={execution.key} title="Vị trí thực tế cách biệt hàng hỏng" selected={damageLocation}
+                    restore={savedDamageId && savedDamageCode ? { id: savedDamageId, code: savedDamageCode } : undefined} onResolved={setDamageLocation}
+                    onSelect={slot => { setDamageLocation(slot); form.setValue('damageLocationId', slot.id, { shouldDirty: true }); form.setValue('damageLocationCode', slot.code, { shouldDirty: true }); }} disabled={busy || draft.recovery.status !== 'ready'} includeIsolation />
                 <TextField label="Quét hoặc nhập mã vị trí cách biệt" value={damageScan} onChangeText={setDamageScan} maxLength={200} editable={!busy} autoCapitalize="characters"
                   labelAccessory={scanLocation(damageLocation, setDamageScan, true)} />
               </>}

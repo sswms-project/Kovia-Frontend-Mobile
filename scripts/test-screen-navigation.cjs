@@ -348,8 +348,10 @@ function draftFixture(store = storageFixture(), extraOptions = {}) {
   const runtime = hooks(); let protection; const alerts = []; let dirty = true; let versionIsCurrent = true;
   const selection = { identity: 'user', warehouseId: 'warehouse' }; const session = { signedIn: true };
   let values = { receiptCode: 'PN001', scannedSlotCode: 'SCANNED', documentEvidenceIds: ['photo'] };
+  let listener;
   const form = { formState: { get isDirty() { return dirty; } }, getValues: () => values,
-    reset: next => { values = next ?? {}; dirty = false; }, watch: () => ({ unsubscribe() {} }) };
+    reset: next => { values = next ?? {}; dirty = false; listener?.(values, {}); },
+    watch: callback => { listener = callback; return { unsubscribe() { listener = undefined; } }; } };
   const { useFormDraft } = load('src/hooks/use-form-draft.ts', {
     react: runtime.react, 'expo-crypto': store.crypto,
     'react-native': { Alert: { alert: (title, message, buttons) => alerts.push({ title, message, buttons }) }, AppState: { addEventListener: () => ({ remove() {} }) } },
@@ -358,13 +360,62 @@ function draftFixture(store = storageFixture(), extraOptions = {}) {
     '@/features/warehouse-access/warehouse-access.store': { useWarehouseSelection: Object.assign(() => ({ ...selection }), { getState: () => selection }) },
     '@/lib/api': { API_BASE_URL: 'api' }, '@/lib/api-error': { WorkflowBlockedError: load('src/lib/api-error.ts', { './logger': { logger: {} } }).WorkflowBlockedError, getApiErrorMessage: failure => failure.message,
       isApiErrorResponse: failure => typeof failure?.statusCode === 'number' && typeof failure?.message === 'string' },
-    '@/lib/form-draft-storage': { formDraftStorage: store.storage }, './use-screen-exit': { useExitProtection: read => { protection = read; } },
+    '@/lib/form-draft-storage': { formDraftStorage: store.storage, DraftStorageFullError: class extends Error {} }, './use-screen-exit': { useExitProtection: read => { protection = read; } },
   });
   const render = () => runtime.render(() => useFormDraft({ feature: 'receipt', documentId: 'inbound', lineId: 'new', version: 'v1', enabled: true, form, ...extraOptions,
     assertCurrent: () => { if (!versionIsCurrent) throw new Error('Version changed'); } }));
   return { store, render, protection: () => protection(), alerts, selection, form, session,
+    edit: next => { values = next; dirty = true; listener?.(values, { name: Object.keys(next)[0] }); },
     stale: () => { versionIsCurrent = false; }, cleanup: runtime.cleanup };
 }
+
+test('autosave ignores hydration, debounces edits and strips nested scan evidence', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = draftFixture(); f.render(); await tick();
+  f.form.reset({ receiptCode: 'SERVER' }); t.mock.timers.tick(600); await tick();
+  assert.equal(await f.store.storage.read(scope()), null);
+  f.edit({ receiptCode: 'FIRST' }); t.mock.timers.tick(300);
+  f.edit({ receiptCode: 'LATEST', lines: [{ quantity: '', scannedSlotCode: 'OLD-PROOF', evidenceIds: ['photo'] }] });
+  t.mock.timers.tick(499); await tick(); assert.equal(await f.store.storage.read(scope()), null);
+  t.mock.timers.tick(1); await tick();
+  const saved = await f.store.storage.read(scope());
+  assert.equal(saved.values.receiptCode, 'LATEST'); assert.equal(saved.values.lines[0].quantity, '');
+  assert.equal(saved.values.lines[0].scannedSlotCode, ''); assert.deepEqual(saved.values.lines[0].evidenceIds, []);
+  assert.ok(f.render().savedAt); f.cleanup();
+});
+
+test('clear cancels queued autosave and same-account new login invalidates old callbacks', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = draftFixture(); const draft = f.render(); await tick();
+  f.edit({ receiptCode: 'PENDING-TIMER' }); await draft.clear();
+  t.mock.timers.tick(600); await tick(); assert.equal(await f.store.storage.read(scope()), null);
+  f.session.loginSessionId = 'another-login';
+  await assert.rejects(draft.flush(), /đã thay đổi/); f.cleanup();
+});
+
+test('reset cancels an earlier edit timer instead of persisting fresh defaults over the saved draft', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = draftFixture(); const draft = f.render(); await tick();
+  await draft.flush();
+  f.edit({ receiptCode: 'UNSAVED' }); f.form.reset({ receiptCode: 'SERVER-DEFAULT' });
+  t.mock.timers.tick(600); await tick();
+  assert.equal((await f.store.storage.read(scope())).values.receiptCode, 'PN001'); f.cleanup();
+});
+
+test('background version refresh never relabels old local content with the new version', async () => {
+  const options = { version: 'old-version' }; const f = draftFixture(undefined, options);
+  const draft = f.render(); await tick();
+  options.version = 'new-version'; f.render();
+  await draft.flush(); assert.equal((await f.store.storage.read(scope())).version, 'old-version'); f.cleanup();
+});
+
+test('suspended forms cannot save and failed local writes never advertise successful autosave', async () => {
+  const options = { suspended: true }; const f = draftFixture(undefined, options); const draft = f.render(); await tick();
+  await assert.rejects(draft.flush(), /kết thúc/); assert.equal(await f.store.storage.read(scope()), null);
+  options.suspended = false; f.render(); f.store.reject(true);
+  await assert.rejects(draft.flush(), /Storage failed/); assert.equal(f.render().savedAt, undefined);
+  f.store.reject(false); f.cleanup();
+});
 test('draft flush keeps editable contents only, and stale server version still allows explicit local discard', async () => {
   const f = draftFixture(); const draft = f.render(); await tick();
   await draft.flushForExit(); const saved = await f.store.storage.read(scope());
@@ -1229,7 +1280,7 @@ function pickingRoundFixture() {
     actions: { refetch: async () => ({ data: { currentVersion: context.detail.data.version, allowedActions: ['Pick'] } }) },
     allowed: () => !context.denied, assertPickingContext() { if (context.denied) throw new Error('Access denied'); },
     refresh: async () => { context.refreshes = (context.refreshes ?? 0) + 1; } };
-  const draft = { snapshots: [], cleared: 0, async execute(command, send, rejected) {
+  const draft = { recovery: { status: 'ready' }, snapshots: [], cleared: 0, async execute(command, send, rejected) {
     this.snapshots.push(structuredClone(command));
     try { return await send(); } catch (failure) { if (failure.statusCode === 400) rejected?.(); throw failure; }
   }, async clear() { this.cleared++; }, async flushForExit() {}, };
@@ -1242,10 +1293,14 @@ function pickingRoundFixture() {
     'react-hook-form': { useForm(options) {
       const ref = runtime.react.useRef(null);
       if (!ref.current) {
+        const listeners = new Set();
         const form = { values: structuredClone(options.defaultValues), formState: { isDirty: false }, control: {},
+          watch(callback) { listeners.add(callback); return { unsubscribe: () => listeners.delete(callback) }; },
+          subscribe({ callback }) { const listener = (values, information) => callback({ values, ...information }); listeners.add(listener); return () => listeners.delete(listener); },
           getValues(name) { return name ? this.values[name] : this.values; },
           reset(value = options.defaultValues) { this.values = structuredClone(value); this.formState.isDirty = false; },
-          setValue(name, value, flags) { this.values[name] = value; if (flags?.shouldDirty) this.formState.isDirty = true; },
+          setValue(name, value, flags) { this.values[name] = value; if (flags?.shouldDirty) this.formState.isDirty = true;
+            for (const listener of listeners) listener(this.values, { name }); },
           handleSubmit(callback) { return async () => callback(form.values); } };
         form.control.form = form; ref.current = form; forms.push(form);
       }
@@ -1278,6 +1333,28 @@ test('picking round collects two sources continuously without POST and confirms 
     assert.ok(!/BAR-|scannedSlotCode|scannedBarcode/.test(f.forms[1].values.rowsJson));
     await f.render().submit(); assert.equal(f.requests.length, 1); assert.equal(f.requests[0].items.length, 2);
     assert.equal(f.draft.cleared, 1); assert.equal(f.render().rows.length, 0);
+  } finally { f.cleanup(); }
+});
+
+test('unfinished round line retains quantity and source, blocks another line and never posts during restoration', async () => {
+  const f = pickingRoundFixture();
+  try {
+    await f.start();
+    f.forms[0].setValue('pickedQuantity', 1, { shouldDirty: true });
+    const pending = structuredClone(f.forms[1].values.pendingLine);
+    assert.equal(pending.itemId, f.items[0].id); assert.equal(pending.quantity, '1');
+    assert.ok(!/scan|BAR-/.test(JSON.stringify(pending)));
+    assert.equal(f.render().hasPendingLine, true);
+    await f.render().beginPick(f.items[1], f.items[1].pickLocations[0].inventoryStockId);
+    assert.equal(f.render().editor.item.id, f.items[0].id);
+    await f.render().submit(); assert.equal(f.requests.length, 0);
+    f.events.change('background'); f.render();
+    f.render().resumePendingLine(); await tick();
+    assert.equal(f.forms[0].values.pickedQuantity, 1);
+    assert.equal(f.forms[0].values.scannedBarcode, ''); assert.equal(f.forms[0].values.scannedSlotCode, '');
+    f.scan(0, 1); await f.render().collect();
+    assert.equal(f.forms[1].values.pendingLine, null); assert.equal(f.render().rows[0].pickedQuantity, 1);
+    assert.equal(f.requests.length, 0);
   } finally { f.cleanup(); }
 });
 
@@ -1622,5 +1699,27 @@ test('scope changes while reconciling cannot clear a previous account or warehou
     finish();
     assert.equal(await resolving, false);
     assert.equal((await store.storage.pending(scope())).length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('review probe: autosave resumes after transient refetch without requiring another edit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const options = { suspended: false }; const f = draftFixture(undefined, options);
+  f.render(); await tick();
+  try {
+    f.edit({ receiptCode: 'LATEST-BEFORE-REFETCH' });
+    options.suspended = true; f.render(); t.mock.timers.tick(600); await tick();
+    options.suspended = false; f.render(); t.mock.timers.tick(1000); await tick();
+    const saved = await f.store.storage.read(scope());
+    assert.equal(saved?.values.receiptCode, 'LATEST-BEFORE-REFETCH');
+  } finally { f.cleanup(); }
+});
+test('review probe: two dirty exit guards can keep the same picking draft sequentially', async () => {
+  const f = draftFixture(); const draft = f.render(); await tick();
+  try {
+    const sharedGuard = f.protection();
+    const lineGuard = { dirty: true, keep: () => draft.flushForExit() };
+    await sharedGuard.keep();
+    await assert.doesNotReject(lineGuard.keep());
   } finally { f.cleanup(); }
 });
