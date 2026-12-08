@@ -136,12 +136,15 @@ function handoffFixture() {
   const context = { contextKey: 'warehouse:inbound', documentId: 'inbound', receiptId: 'receipt', userId: 'user', mode: 'receiving', canView: true,
     scope: { warehouseId: 'warehouse' }, assertCurrent: () => { if (!permission) throw new Error('revoked'); },
     receipt: { data: detail, refetch: async () => { fetches++; return { isError: fail, data: detail }; } },
-    actions: { refetch: async () => ({ isError: fail, data: actions }) } };
+    actions: { data: actions, refetch: async () => ({ isError: fail, data: actions }) } };
   const { useReceiptHandoff, canContinueToPutaway } = load('src/features/receiving/hooks/use-receipt-handoff.ts', {
+    '@/lib/api': { API_BASE_URL: 'test' }, '@/lib/form-draft-storage': { formDraftStorage: { pending: async () => [] } },
+    '@/features/auth/auth.store': { useAuth: { getState: () => ({ loginSessionId: 'session' }) } },
     react: { ...runtime.react, useCallback: callback => callback },
     'expo-router': { router: { replace: route => routes.push(route) }, useFocusEffect: callback => { focusedEffect = callback; } },
     'react-native': { AppState: { currentState: 'active', addEventListener: (_, callback) => { lifecycle = callback; return { remove() {} }; } } },
     '@/config/permission-codes': { P: {} },
+    '@/hooks/use-screen-exit': { useScreenExit: () => ({ capture: () => () => true, request: async action => action() }) },
   });
   return { detail, actions, context, routes, canContinueToPutaway, fetches: () => fetches,
     fail: () => { fail = true; }, revoke: () => { permission = false; }, background: () => lifecycle('background'),
@@ -530,7 +533,7 @@ test('delivery and refusal photos survive draft creation/version refresh but res
     '@/features/notifications/notifications.schema': {},
     '@tanstack/react-query': { useQueryClient: () => ({}), useQuery: options => options.queryKey.includes('task') ? task : receipt },
     '@/config/permission-codes': { P: { GOODS_RECEIPTS_VIEW: 'view' } },
-    '@/features/auth/auth.store': {}, '@/features/my-tasks/my-tasks': {},
+    '@/features/auth/auth.store': { useAuth: { getState: () => ({ signedIn: true }) } }, '@/features/my-tasks/my-tasks': {},
     '@/features/warehouse-access/hooks/use-warehouse-access': { useWarehouseAccess: () => access },
     '@/features/warehouse-access/warehouse-access': {}, '@/features/warehouse-access/warehouse-access.store': {},
     '@/lib/dotnet-guid.schema': { nonEmptyDotNetGuidSchema: () => ({ safeParse: () => ({ success: true }) }) },

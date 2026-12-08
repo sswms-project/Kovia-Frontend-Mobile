@@ -17,15 +17,17 @@ import { nonEmptyDotNetGuidSchema } from '@/lib/dotnet-guid.schema';
 import { assertReceivingContext } from '../receiving';
 import { receivingApi } from '../receiving.api';
 
-export function useReceiptContext(mode: 'receiving' | 'putaway', documentId: string) {
+export function useReceiptContext(mode: 'receiving' | 'putaway', documentId: string, entryReceiptId?: string | string[]) {
   const access = useWarehouseAccess();
   const client = useQueryClient();
   const validId = nonEmptyDotNetGuidSchema('Mã công việc không hợp lệ.').safeParse(documentId).success;
-  const canView = access.ready && validId && !!access.profile.data?.permissions.includes(P.GOODS_RECEIPTS_VIEW);
+  const validEntry = entryReceiptId === undefined || (typeof entryReceiptId === 'string' && nonEmptyDotNetGuidSchema('Mã phiếu nhận không hợp lệ.').safeParse(entryReceiptId).success);
+  const loginSessionId = useAuth.getState().loginSessionId;
+  const canView = validEntry && access.ready && validId && !!access.profile.data?.permissions.includes(P.GOODS_RECEIPTS_VIEW);
   const { identity, warehouseId, revision, signature } = access.selection;
   const scope: TaskScope | null = canView && identity && warehouseId && signature ? { identity, warehouseId, revision, signature } : null;
   const prefix = scope ? ['warehouse', scope.identity, scope.warehouseId, scope.revision, 'receiving'] : ['receiving', 'blocked'];
-  const contextKey = JSON.stringify([...prefix, mode, documentId]);
+  const contextKey = JSON.stringify([...prefix, mode, documentId, ...(entryReceiptId === undefined ? [] : [entryReceiptId])]);
   const [saved, setSaved] = useState<{ key: string; id: string | null; evidenceKey: string } | null>(null);
   const evidenceSession = useRef(0);
   const userId = access.profile.data?.id ?? '';
@@ -33,7 +35,8 @@ export function useReceiptContext(mode: 'receiving' | 'putaway', documentId: str
     queryKey: [...prefix, 'task', documentId], enabled: !!scope && mode === 'receiving', retry: false,
     queryFn: ({ signal }) => receivingApi.task(scope!.warehouseId, userId, documentId, signal),
   });
-  const receiptId = mode === 'putaway' ? documentId : saved?.key === contextKey ? saved.id : task.data?.activeGoodsReceiptId ?? null;
+  const receiptId = mode === 'putaway' ? documentId : typeof entryReceiptId === 'string' && validEntry ? entryReceiptId
+    : saved?.key === contextKey ? saved.id : task.data?.activeGoodsReceiptId ?? null;
   const focused = useIsFocused();
   const refreshFromNotification = useCallback((event?: unknown) => {
     if (!canView || !identity || !warehouseId || !signature ||
@@ -50,12 +53,20 @@ export function useReceiptContext(mode: 'receiving' | 'putaway', documentId: str
   const evidenceKey = saved?.key === contextKey ? saved.evidenceKey : `${contextKey}:${receiptId ?? 'new'}`;
   const receipt = useQuery({
     queryKey: [...prefix, 'receipt', receiptId], enabled: !!scope && !!receiptId, retry: false,
-    queryFn: ({ signal }) => receivingApi.receipt(receiptId!, scope!.warehouseId, userId, mode, mode === 'receiving' ? documentId : undefined, signal),
+    queryFn: async ({ signal }) => {
+      const result = await receivingApi.receipt(receiptId!, scope!.warehouseId, userId, mode, mode === 'receiving' ? documentId : undefined, signal);
+      if (result.id !== receiptId) throw new Error('Máy chủ trả về phiếu nhận không đúng yêu cầu.');
+      return result;
+    },
   });
+  if (mode === 'receiving' && entryReceiptId === undefined && saved?.key !== contextKey && receiptId &&
+    receipt.isSuccess && !receipt.isFetching && !receipt.isError && receipt.data?.id === receiptId &&
+    receipt.data.warehouseId === scope?.warehouseId && receipt.data.inboundRequestId === documentId && receipt.data.receivingAssignedTo === userId)
+    setSaved({ key: contextKey, id: receiptId, evidenceKey });
   const actions = useQuery({ queryKey: [...prefix, 'actions', receiptId], enabled: !!scope && !!receiptId && receipt.isSuccess,
     queryFn: ({ signal }) => receivingApi.actions(receiptId!, signal), retry: false });
   function assertCurrent(permission: PermissionCode) {
-    if (!scope || !taskScopeMatches(scope, useWarehouseSelection.getState()))
+    if (useAuth.getState().loginSessionId !== loginSessionId || !scope || !taskScopeMatches(scope, useWarehouseSelection.getState()))
       throw new Error('Kho hoặc phiên làm việc đã thay đổi. Vui lòng mở lại công việc.');
     assertReceivingContext(scope, client.getQueryData<UserProfile>(profileQueryKey), useAuth.getState().signedIn, permission);
   }
@@ -77,7 +88,7 @@ export function useReceiptContext(mode: 'receiving' | 'putaway', documentId: str
   function rememberReceipt(id: string | null) {
     setSaved({ key: contextKey, id, evidenceKey: id === null ? `${contextKey}:new:${++evidenceSession.current}` : evidenceKey });
   }
-  return { access, client, scope, prefix, contextKey, mode, documentId, canView, validId, userId,
+  return { access, client, scope, prefix, contextKey, mode, documentId, canView, validId: validId && validEntry, userId,
     task, receiptId, receipt, actions, assertCurrent, assertAction, permission, allowed, refresh, refreshWarehouse, rememberReceipt, evidenceKey };
 }
 export type ReceiptContext = ReturnType<typeof useReceiptContext>;

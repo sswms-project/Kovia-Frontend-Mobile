@@ -29,17 +29,17 @@ import { useRefusalEvidence } from '../hooks/use-refusal-evidence';
 import type { Receipt } from '../receiving.schema';
 import { receivingStagingLabel } from '../receiving';
 
-interface ReceivingScreenProps { readonly documentId: string; readonly mode: 'receiving' | 'putaway' }
+interface ReceivingScreenProps { readonly documentId: string; readonly mode: 'receiving' | 'putaway'; readonly entryReceiptId?: string | string[] }
 const STATUS_LABELS: Readonly<Record<string, string>> = {
   Draft: 'Nháp', PendingApproval: 'Chờ duyệt kiểm hàng', InspectionCorrectionRequired: 'Cần sửa phân loại kiểm hàng',
-  Approved: 'Đã duyệt · Chờ cất/cách biệt', Completed: 'Đã hoàn tất cất/cách biệt hàng', Rejected: 'Cần xử lý lại',
+  Approved: 'Đã duyệt · Chờ cất/cách biệt', Completed: 'Đã hoàn tất cất/cách biệt hàng', Cancelled: 'Đã hủy',
 };
 const STATUS_TONES: Readonly<Record<string, PillTone>> = {
-  Draft: 'neutral', PendingApproval: 'warning', InspectionCorrectionRequired: 'danger', Rejected: 'danger', Approved: 'primary', Completed: 'success',
+  Draft: 'neutral', PendingApproval: 'warning', InspectionCorrectionRequired: 'danger', Cancelled: 'danger', Approved: 'primary', Completed: 'success',
 };
-export function ReceivingScreen({ documentId, mode }: ReceivingScreenProps) {
+export function ReceivingScreen({ documentId, mode, entryReceiptId }: ReceivingScreenProps) {
   const exit = useScreenExit();
-  const context = useReceiptContext(mode, documentId);
+  const context = useReceiptContext(mode, documentId, entryReceiptId);
   const evidence = useEvidencePreview('goods-receipts');
   const locations = useReceivingLocations(context);
   const allocation = usePutawayAllocation(context, locations);
@@ -87,6 +87,7 @@ export function ReceivingScreen({ documentId, mode }: ReceivingScreenProps) {
         {error && <AlertBanner variant="destructive" title="Chưa tải được chứng từ" description={getApiErrorMessage(error)}>
           <Button label="Tải lại chứng từ" onPress={() => { void context.refresh(); }} loading={fetching} />
         </AlertBanner>}
+        {handoff.error && <AlertBanner title="Chưa thể chuyển sang cất hàng" description={handoff.error} />}
         {!loading && !error && receipt && <>
           <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
             <View style={styles.cardTop}>
@@ -191,7 +192,13 @@ export function ReceivingScreen({ documentId, mode }: ReceivingScreenProps) {
       </View>}
       ListFooterComponent={!loading && !error && receipt && task && task.remainingQuantity > 0 && ['Approved', 'Completed'].includes(receipt.status) ? <Button
         label="Nhận đợt tiếp theo của yêu cầu" variant="outline" disabled={busy || fetching}
-        onPress={() => { context.rememberReceipt(null); void context.task.refetch(); }} /> : undefined} />
+        onPress={() => {
+          if (!exit) return;
+          void exit.request(() => {
+            context.assertCurrent(P.GOODS_RECEIPTS_CREATE);
+            router.replace({ pathname: '/(account)/receiving/[id]', params: { id: documentId } });
+          }, 'nhận đợt tiếp theo');
+        }} /> : undefined} />
     {!editor.target && !allocation.visible && <LocationPicker state={locations} title={locations.isolation ? 'Chọn vị trí riêng cách biệt hàng hỏng' : mode === 'putaway' ? 'Chọn vị trí cất' : 'Vị trí tại khu chờ cất hàng'} excludedId={mode === 'putaway' ? receipt?.receivingSlotId : null} />}
     <PutawayAllocationModal state={allocation} locations={locations} receipt={receipt} suggestions={suggestions}
       suggesting={execution.suggestions.isPending} suggestionError={execution.suggestions.error} onSuggest={() => execution.suggestions.mutate()} />

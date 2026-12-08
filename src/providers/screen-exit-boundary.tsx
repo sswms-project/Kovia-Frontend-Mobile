@@ -81,7 +81,7 @@ export function ScreenExitBoundary({ children, standalone = false }: { readonly 
     const original = generation.current; const originalScope = currentScope.current;
     return () => alive.current && navigation.isFocused() && sessionIsCurrent() && !locked.current && original === generation.current && originalScope === currentScope.current;
   }, [sessionIsCurrent, navigation]);
-  const request = useCallback(async (action: () => void, destination = 'về trang chủ', stayOnRoute = false) => {
+  const request = useCallback(async (action: () => void, destination = 'về trang chủ', stayOnRoute = false, onlyIfClean = false) => {
     if (locked.current || !alive.current || !navigation.isFocused()) return;
     locked.current = true; const original = ++generation.current; setLeavingScope(currentScope.current); setReleased(false);
     const originalScope = currentScope.current;
@@ -89,10 +89,12 @@ export function ScreenExitBoundary({ children, standalone = false }: { readonly 
     let committed = false;
     try {
       const guards = [...protections.current.values()].map(read => read());
+      if (onlyIfClean && guards.some(guard => guard.busy || guard.pending || guard.dirty || guard.photos)) return;
       const choice = await ask(destination, guards);
       if (!valid() || choice === 'cancel') return;
       // Re-read after a dialog: uploads, mutations and permissions may have changed.
       const current = [...protections.current.values()].map(read => read());
+      if (onlyIfClean && current.some(guard => guard.busy || guard.pending || guard.dirty || guard.photos)) return;
       if (current.some(guard => guard.busy)) throw new Error('Thao tác đang được xử lý. Vui lòng chờ kết quả.');
       if (current.some(guard => guard.pending) && !guards.some(guard => guard.pending))
         throw new Error('Kết quả gửi đã thay đổi trong lúc xác nhận. Vui lòng kiểm tra lại trước khi rời.');
