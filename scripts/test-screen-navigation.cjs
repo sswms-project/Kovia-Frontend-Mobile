@@ -670,13 +670,15 @@ test('handoff response racing a Home dialog is dropped, while a later fresh chec
     putAwayTaskExecutionStatus: 'Queued', items: [{ remainingPutAwayQuantity: 2 }] };
   const actions = { currentVersion: 'v1', allowedActions: ['PutAway'] };
   const leases = [];
-  const exit = { leaving: false, capture: () => {
+  const exit = { request: async action => action(), leaving: false, capture: () => {
     const lease = { valid: nextLeaseValid }; leases.push(lease); return () => lease.valid;
   } };
   const context = { contextKey: 'scope', mode: 'receiving', documentId: 'inbound', receiptId: 'receipt', canView: true, userId: 'user',
     scope: { warehouseId: 'warehouse' }, assertCurrent() {}, receipt: { data: detail,
-      refetch: () => new Promise(resolve => { resolveDetail = resolve; }) }, actions: { refetch: async () => ({ data: actions }) } };
+      refetch: () => new Promise(resolve => { resolveDetail = resolve; }) }, actions: { data: actions, refetch: async () => ({ data: actions }) } };
   const { useReceiptHandoff } = load('src/features/receiving/hooks/use-receipt-handoff.ts', {
+    '@/lib/api': { API_BASE_URL: 'test' }, '@/lib/form-draft-storage': { formDraftStorage: { pending: async () => [] } },
+    '@/features/auth/auth.store': { useAuth: { getState: () => ({ loginSessionId: 'session' }) } },
     react: runtime.react,
     'expo-router': { router: { replace: route => routes.push(route) }, useFocusEffect: callback => { focusedEffect = callback; } },
     'react-native': { AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } },
@@ -833,8 +835,9 @@ test('notification realtime retries a failed initial connection and exhausted re
 });
 
 
-function receiptRealtimeFixture(mode = 'receiving') {
+function receiptRealtimeFixture(mode = 'receiving', boundary) {
   const runtime = hooks(); const routes = []; const invalidations = []; const realtime = {};
+  const task = { data: null }; let entryReceiptId; let sessionId = 'session'; let unresolved = []; let hasBoundary = true;
   const documentId = '11111111-1111-4111-8111-111111111111';
   const receiptId = '22222222-2222-4222-8222-222222222222';
   const selection = { identity: 'user', warehouseId: 'warehouse', revision: 1, signature: 'scope' };
@@ -859,29 +862,34 @@ function receiptRealtimeFixture(mode = 'receiving') {
   const { useReceiptContext } = load('src/features/receiving/hooks/use-receipt-context.ts', {
     react: runtime.react, 'expo-router/react-navigation': { useIsFocused: () => focused },
     '@tanstack/react-query': { useQueryClient: () => client, useQuery: options => options.queryKey.includes('task')
-      ? { data: { activeGoodsReceiptId: receiptId } } : options.queryKey.includes('receipt') ? receipt : actions },
+      ? task : options.queryKey.includes('receipt') ? receipt : actions },
     '@/features/notifications/notifications.schema': schema,
     '@/features/notifications/hooks/use-notification-realtime': { useNotificationRealtime: (enabled, identity, signature, callback) => { Object.assign(realtime, { enabled, callback }); } },
-    '@/config/permission-codes': { P }, '@/features/auth/auth.store': { useAuth: { getState: () => ({ signedIn: true }) } },
+    '@/config/permission-codes': { P }, '@/features/auth/auth.store': { useAuth: { getState: () => ({ signedIn: true, loginSessionId: sessionId }) } },
     '@/features/my-tasks/my-tasks': { taskScopeMatches: scope => JSON.stringify(scope) === JSON.stringify(selected) },
     '@/features/warehouse-access/hooks/use-warehouse-access': { useWarehouseAccess: () => ({ ready: true, selection, profile: { data: profile } }) },
     '@/features/warehouse-access/warehouse-access': { profileQueryKey: ['profile'] },
     '@/features/warehouse-access/warehouse-access.store': { useWarehouseSelection: { getState: () => selected } },
-    '@/lib/dotnet-guid.schema': { nonEmptyDotNetGuidSchema: () => ({ safeParse: () => ({ success: true }) }) },
+    '@/lib/dotnet-guid.schema': load('src/lib/dotnet-guid.schema.ts'),
     '../receiving': { assertReceivingContext() {} }, '../receiving.api': {},
   });
   const { useReceiptHandoff } = load('src/features/receiving/hooks/use-receipt-handoff.ts', {
-    react: runtime.react, 'expo-router': { router: { replace: route => routes.push(route) },
+    '@/lib/api': { API_BASE_URL: 'test' }, '@/lib/form-draft-storage': { formDraftStorage: { pending: async () => unresolved } },
+    '@/features/auth/auth.store': { useAuth: { getState: () => ({ loginSessionId: sessionId }) } },
+    react: runtime.react, 'expo-router': { router: { replace: route => { routes.push(route); boundary?.navigation.dispatch({ type: 'REPLACE', payload: route }); } },
       useFocusEffect: callback => runtime.react.useEffect(callback, [callback]) },
     'react-native': { AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } },
-    '@/hooks/use-screen-exit': { useScreenExit: () => null }, '@/config/permission-codes': { P },
+    '@/hooks/use-screen-exit': { useScreenExit: () => !hasBoundary ? null : boundary ? boundary.render() : ({ capture: () => () => true, request: async action => action() }) }, '@/config/permission-codes': { P },
   });
   const render = () => runtime.render(() => {
-    const context = useReceiptContext(mode, mode === 'putaway' ? receiptId : documentId);
+    const context = useReceiptContext(mode, mode === 'putaway' ? receiptId : documentId, entryReceiptId);
     useReceiptHandoff(context, false); return context;
   });
+  task.data = { activeGoodsReceiptId: receiptId };
   render();
-  return { render, server, serverActions, routes, realtime, invalidations, receiptId, documentId,
+  return { render, server, serverActions, routes, realtime, invalidations, receiptId, documentId, task, receipt,
+    setEntry: value => { entryReceiptId = value; }, setPending: value => { unresolved = value; },
+    changeLogin: () => { sessionId = 'new-session'; }, noBoundary: () => { hasBoundary = false; },
     fetches: () => fetches, blur: () => { focused = false; },
     changeWarehouse: () => { selected = { ...selection, warehouseId: 'other' }; }, cleanup: () => runtime.cleanup() };
 }
@@ -1213,7 +1221,7 @@ test('receipt handoff navigates only after successful submission, fresh data and
     access: { selection, profile: { data: { id: 'user', permissions: [] } } }, data: { document: {}, receipt: {} } };
   const { useTransferReceiptHandoff } = load('src/features/transfer-receiving/hooks/use-transfer-receipt-handoff.ts', {
     react: runtime.react, 'expo-router': { router: { replace: value => routes.push(value) } },
-    'expo-router/react-navigation': { useIsFocused: () => focused }, '@/hooks/use-screen-exit': { useScreenExit: () => null },
+    'expo-router/react-navigation': { useIsFocused: () => focused }, '@/hooks/use-screen-exit': { useScreenExit: () => ({ capture: () => () => true, request: async action => action() }) },
     '@/features/auth/auth.store': { useAuth: { getState: () => ({ signedIn: true }) } },
     '@/features/my-tasks/my-tasks': { taskScopeMatches: () => true },
     '@/features/warehouse-access/warehouse-access.store': { useWarehouseSelection: { getState: () => selection } },
@@ -1722,4 +1730,116 @@ test('review probe: two dirty exit guards can keep the same picking draft sequen
     await sharedGuard.keep();
     await assert.doesNotReject(lineGuard.keep());
   } finally { f.cleanup(); }
+});
+
+
+test('receipt entry survives task removal and approval before receiving mount', async () => {
+ const f = receiptRealtimeFixture(); try {
+ f.setEntry(f.receiptId); f.task.data = null;
+ f.server.status = 'Approved'; f.serverActions.allowedActions = ['PutAway'];
+ f.receipt.data = structuredClone(f.server);
+ assert.equal(f.render().receiptId, f.receiptId); await tick();
+ assert.equal(f.routes.at(-1)?.params.id, f.receiptId);
+ } finally { f.cleanup(); }
+});
+test('verified receipt remains pinned when task pointer disappears or changes', async () => {
+ const f = receiptRealtimeFixture(); try {
+ await tick(); f.render(); f.task.data = null;
+ assert.equal(f.render().receiptId, f.receiptId);
+ f.task.data = { activeGoodsReceiptId: '33333333-3333-4333-8333-333333333333' };
+ assert.equal(f.render().receiptId, f.receiptId);
+ } finally { f.cleanup(); }
+});
+
+
+for (const protectedField of [null, 'dirty', 'photos', 'pending', 'busy']) {
+ test(`receipt handoff through real exit boundary respects ${protectedField ?? 'clean'} protection and native removal`, async () => {
+  const b = boundaryFixture(); const exit = b.render();
+  let protectedNow = !!protectedField;
+  exit.register(() => protectedField ? { [protectedField]: protectedNow } : {});
+  const f = receiptRealtimeFixture('receiving', b);
+  try {
+   f.setEntry(f.receiptId); f.task.data = null;
+   f.server.status = 'Approved'; f.serverActions.allowedActions = ['PutAway'];
+   f.receipt.data = structuredClone(f.server); f.render(); await tick();
+   assert.equal(b.actions.length, protectedField ? 0 : 1);
+   assert.equal(b.alerts.length, 0, 'automatic handoff must never prompt repeatedly');
+   if (protectedField) {
+    protectedNow = false;
+    f.server.version = 'v2'; f.serverActions.currentVersion = 'v2';
+    f.receipt.data = structuredClone(f.server); f.render(); await tick();
+    assert.equal(b.actions.length, 1);
+   }
+   assert.equal(b.actions[0].type, 'REPLACE');
+   assert.equal(b.actions[0].payload.params.id, f.receiptId);
+  } finally { f.cleanup(); b.cleanup(); }
+ });
+}
+
+test('receipt entry cannot be replaced by a different task or rememberReceipt', async () => {
+ const f = receiptRealtimeFixture(); try {
+ f.setEntry(f.receiptId); f.task.data = { activeGoodsReceiptId: '33333333-3333-4333-8333-333333333333' };
+ const original = f.render(); original.rememberReceipt('44444444-4444-4444-8444-444444444444');
+ assert.equal(f.render().receiptId, f.receiptId);
+ assert.equal(f.render().contextKey, original.contextKey);
+ } finally { f.cleanup(); }
+});
+for (const id of ['', 'invalid', '00000000-0000-0000-0000-000000000000', ['22222222-2222-4222-8222-222222222222']]) {
+ test(`invalid receipt entry ${JSON.stringify(id)} blocks queries and fallback navigation`, async () => {
+  const f = receiptRealtimeFixture(); try {
+   f.setEntry(id); assert.equal(f.render().canView, false); await tick(); assert.equal(f.routes.length, 0);
+  } finally { f.cleanup(); }
+ });
+}
+
+test('receiving route forwards both IDs and remount key without converting repeated params to a string', () => {
+ const params = { id: 'request', receiptId: ['a', 'b'] };
+ const jsx = (type, props, key) => ({ type, props, key });
+ const { default: Route } = load('src/app/(account)/receiving/[id].tsx', {
+  'react/jsx-runtime': { jsx, jsxs: jsx }, 'expo-router': { useLocalSearchParams: () => params },
+  '@/features/receiving/screens/receiving-screen': { ReceivingScreen: 'ReceivingScreen' },
+ });
+ const screen = Route(); assert.equal(screen.props.documentId, 'request');
+ assert.deepEqual(screen.props.entryReceiptId, ['a', 'b']); assert.ok(screen.key.includes('a'));
+});
+
+
+for (const reason of ['pending', 'no-boundary', 'new-login', 'scope-changed']) {
+ test(`receipt auto handoff blocks ${reason}`, async () => {
+  const f = receiptRealtimeFixture(); try {
+   await tick(); f.setEntry(f.receiptId); f.task.data = null;
+   f.server.status = 'Approved'; f.serverActions.allowedActions = ['PutAway'];
+   f.receipt.data = structuredClone(f.server);
+   if (reason === 'pending') f.setPending([{ operation: { commandId: 'original' } }]);
+   if (reason === 'no-boundary') f.noBoundary();
+   if (reason === 'scope-changed') f.changeWarehouse();
+   if (reason === 'new-login') {
+    const original = f.receipt.refetch;
+    f.receipt.refetch = async () => { const result = await original(); f.changeLogin(); return result; };
+   }
+   f.render(); await tick(); assert.equal(f.routes.length, 0);
+  } finally { f.cleanup(); }
+ });
+}
+
+ test('next receiving batch replaces the pinned entry through the exit boundary', async () => {
+ const filename = path.resolve(root, 'src/features/receiving/screens/receiving-screen.tsx');
+ const source = ts.createSourceFile(filename, readFileSync(filename, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+ let callback;
+ function visit(node) {
+  if (ts.isJsxSelfClosingElement(node) && node.attributes.properties.some(attribute =>
+   attribute.name?.getText(source) === 'label' && attribute.initializer?.text === 'Nhận đợt tiếp theo của yêu cầu'))
+   callback = node.attributes.properties.find(attribute => attribute.name?.getText(source) === 'onPress').initializer.expression.getText(source);
+  ts.forEachChild(node, visit);
+ }
+ visit(source); assert.ok(callback);
+ const b = boundaryFixture(); const exit = b.render(); const routes = []; let authorized = 0;
+ try {
+  const action = vm.runInNewContext('(' + callback + ')', { exit, documentId: 'request-next',
+   context: { assertCurrent() { authorized++; }, rememberReceipt() { assert.fail('must replace explicit route entry'); } },
+   P: { GOODS_RECEIPTS_CREATE: 'create' }, router: { replace(route) { routes.push(route); } } });
+  action(); await tick();
+  assert.equal(authorized, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(routes)), [{ pathname: '/(account)/receiving/[id]', params: { id: 'request-next' } }]);
+ } finally { b.cleanup(); }
 });

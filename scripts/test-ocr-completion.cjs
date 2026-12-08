@@ -7,7 +7,7 @@ const ts = require('typescript');
 
 function fixture(shared = []) {
   const slots = []; let cursor = 0; let effects = []; let valid = true;
-  const calls = []; const remembered = []; const auth = { loginSessionId: 'session-1' };
+  const calls = []; const remembered = []; const attached = []; const auth = { loginSessionId: 'session-1' };
   const useAuth = selector => selector(auth); useAuth.getState = () => auth;
   let draftCreated = false;
   const document = () => ({ inboundRequestId: 'request-1', status: 'ReadyForDraft',
@@ -66,9 +66,9 @@ function fixture(shared = []) {
   vm.runInThisContext(`(function(require,module,exports){${output}\n})`, { filename })(name => {
     assert.ok(name in modules, `unexpected import ${name}`); return modules[name];
   }, module, module.exports);
-  const render = () => { cursor = 0; effects = []; const result = module.exports.useCompleteOcrReceipt(context, ocr);
+  const render = () => { cursor = 0; effects = []; const result = module.exports.useCompleteOcrReceipt(context, ocr, ids => attached.push(...ids));
     effects.forEach(effect => effect()); return result; };
-  return { render, calls, saved, imported, receiving, shared, remembered, context, ocr,
+  return { render, calls, saved, imported, receiving, shared, remembered, context, ocr, storage, attached,
     createExisting() { draftCreated = true; }, invalidate() { valid = false; }, auth };
 }
 const input = { form: { lines: [{ confirmedQuantity: '2', damagedQuantity: '0' }] }, receiptCode: 'PNH000001',
@@ -202,4 +202,68 @@ test('pending command from another import is not cleared or attached to the curr
   await (await ready(f)).reconcile();
   assert.equal(f.shared.length, 1); assert.equal(f.shared[0].operation.commandId, original);
   assert.ok(!f.calls.some(call => Array.isArray(call) && call[0] === 'resolve'));
+});
+
+
+for (const status of ['Approved', 'Completed', 'Cancelled', 'InspectionCorrectionRequired']) {
+ test(`OCR reconciliation opens ${status} without a replacement submit`, async () => {
+ const f = fixture(); f.receiving.submit = async () => { throw new Error('timeout'); };
+ await (await ready(f)).complete({ ...input, submit: true }); f.saved.status = status;
+ await f.render().reconcile(); assert.equal(f.render().done, true); assert.equal(f.shared.length, 0);
+ });
+}
+test('OCR resolver returning another receipt keeps pending marker', async () => {
+ const f = fixture(); f.receiving.submit = async () => { throw new Error('timeout'); };
+ await (await ready(f)).complete({ ...input, submit: true });
+ f.receiving.resolvePending = async () => 'other-receipt'; await f.render().reconcile();
+ assert.equal(f.shared.length, 1); assert.equal(f.render().pending, true);
+});
+
+
+for (const failure of ['null-result', 'read-failed', 'unknown-status', 'storage-failed', 'different-id']) {
+ test(`OCR reconciliation retains original marker after ${failure}`, async () => {
+  const f = fixture(); f.receiving.submit = async () => { throw new Error('timeout'); };
+  await (await ready(f)).complete({ ...input, submit: true });
+  const original = structuredClone(f.shared[0]);
+  if (failure === 'null-result') f.receiving.resolvePending = async () => null;
+  if (failure === 'read-failed') f.receiving.receipt = async () => { throw new Error('offline'); };
+  if (failure === 'unknown-status') f.saved.status = 'Unexpected';
+  if (failure === 'storage-failed') f.storage.resolvePending = async () => { throw new Error('storage failed'); };
+  if (failure === 'different-id') f.saved.id = 'another-receipt';
+  await f.render().reconcile();
+  assert.deepEqual(f.shared, [original]); assert.equal(f.render().pending, true); assert.equal(f.render().done, false);
+ });
+}
+test('OCR resolved Draft stays editable without claiming the old command submitted successfully', async () => {
+ const f = fixture(); f.receiving.submit = async () => { throw new Error('timeout'); };
+ await (await ready(f)).complete({ ...input, submit: true }); await f.render().reconcile();
+ assert.equal(f.shared.length, 0); assert.equal(f.render().done, false); assert.equal(f.render().receiptId, 'receipt-1');
+});
+test('OCR new login while resolving cannot clear a previous session marker', async () => {
+ const f = fixture(); f.receiving.submit = async () => { throw new Error('timeout'); };
+ await (await ready(f)).complete({ ...input, submit: true });
+ f.receiving.resolvePending = async () => { f.auth.loginSessionId = 'session-2'; return 'receipt-1'; };
+ await f.render().reconcile(); assert.equal(f.shared.length, 1);
+});
+
+
+test('successful OCR submit marks the exact refusal photos attached before leaving', async () => {
+ const f = fixture(); f.saved.items = [{ receivedQuantity: 1, rejectedQuantity: 1 }];
+ await (await ready(f)).complete({ ...input, submit: true, refusedGoodsHandedBack: true, refusalEvidenceIds: ['photo-1'],
+ form: { lines: [{ confirmedQuantity: '2', damagedQuantity: '1' }] } });
+ assert.deepEqual(f.attached, ['photo-1']); assert.equal(f.render().done, true);
+});
+test('reconciliation attaches only photos confirmed on fresh server receipt', async () => {
+ const f = fixture(); f.receiving.submit = async () => { throw new Error('timeout'); };
+ await (await ready(f)).complete({ ...input, submit: true });
+ f.saved.status = 'Approved'; f.saved.refusalEvidence = [{ id: 'server-photo' }];
+ await f.render().reconcile(); assert.deepEqual(f.attached, ['server-photo']);
+});
+
+ test('photos omitted from Submit remain unattached when refusal is removed', async () => {
+ const f = fixture();
+ await (await ready(f)).complete({ ...input, submit: true, refusalEvidenceIds: ['unused-photo'] });
+ const body = f.calls.find(call => Array.isArray(call) && call[0] === 'submit')[2];
+ assert.equal(body.refusalEvidenceIds, undefined);
+ assert.deepEqual(f.attached, []); assert.equal(f.render().done, true);
 });
