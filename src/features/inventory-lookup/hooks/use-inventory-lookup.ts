@@ -1,10 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQuery } from '@tanstack/react-query';
 import { useCameraPermissions } from 'expo-camera';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useNavigation } from 'expo-router';
+import type { BottomTabNavigationProp } from 'expo-router/js-tabs';
 import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { AppState, Platform } from 'react-native';
 
 import { P } from '@/config/permission-codes';
@@ -16,7 +17,8 @@ import { createScanGate } from '../inventory-lookup';
 import { inventoryLookupApi } from '../inventory-lookup.api';
 import { lookupInputSchema, type BarcodeMatch, type LookupInput } from '../inventory-lookup.schema';
 
-export function useInventoryLookup(initialInput?: LookupInput) {
+export function useInventoryLookup(initialInput?: LookupInput, autoOpenCamera = false) {
+  const navigation = useNavigation<BottomTabNavigationProp<{ scanner: undefined }>>();
   const access = useWarehouseAccess();
   const canView = access.ready && !!access.profile.data?.permissions.includes(P.INVENTORY_VIEW);
   const warehouseId = access.warehouse?.id ?? '';
@@ -34,11 +36,13 @@ export function useInventoryLookup(initialInput?: LookupInput) {
   const scanGate = useRef(createScanGate());
   const focusGeneration = useRef(0);
   const permissionLock = useRef(false);
-  const form = useForm<LookupInput>({ resolver: zodResolver(lookupInputSchema), defaultValues: initialInput ?? { kind: 'Product', code: '' } });
+  const autoOpened = useRef(false);
+  const form = useForm<LookupInput>({ resolver: zodResolver(lookupInputSchema), defaultValues: initialInput ?? { kind: 'Auto', code: '' } });
+  const kind = useWatch({ control: form.control, name: 'kind' });
   useFocusEffect(useCallback(() => {
     focusGeneration.current += 1;
     setFocused(true);
-    return () => { focusGeneration.current += 1; setFocused(false); setCameraOpen(false); scanGate.current.close(); };
+    return () => { focusGeneration.current += 1; autoOpened.current = false; setFocused(false); setCameraOpen(false); scanGate.current.close(); };
   }, []));
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
@@ -60,12 +64,19 @@ export function useInventoryLookup(initialInput?: LookupInput) {
     enabled: canView && !awaitingSelection, retry: false, staleTime: 15_000,
   });
   function submit(input: LookupInput) {
+    const kind = input.kind !== 'Auto' && /^KOVIA:LOC:/i.test(input.code.trim()) ? 'Location' : input.kind;
+    form.setValue('kind', kind);
     setMatch(null); setPageNumber(1);
-    setRequest((previous) => ({ input, attempt: (previous?.attempt ?? 0) + 1 }));
+    setRequest((previous) => ({ input: { ...input, kind }, attempt: (previous?.attempt ?? 0) + 1 }));
+  }
+  function retryOtherKind() {
+    if (!request || request.input.kind === 'Auto' || /^KOVIA:LOC:/i.test(request.input.code)) return;
+    form.setValue('code', request.input.code);
+    submit({ ...request.input, kind: request.input.kind === 'Product' ? 'Location' : 'Product' });
   }
   async function search() { await form.handleSubmit(submit)(); }
-  async function openCamera() {
-    if (permissionLock.current || !canView) return;
+  const openCamera = useCallback(async () => {
+    if (permissionLock.current || !canView || !navigation.isFocused()) return;
     permissionLock.current = true;
     setCameraError(null);
     const generation = focusGeneration.current;
@@ -84,7 +95,18 @@ export function useInventoryLookup(initialInput?: LookupInput) {
       scanGate.current.arm(); setCameraOpen(true);
     } catch { setCameraError('Không thể mở camera. Vui lòng nhập mã bằng tay.'); }
     finally { permissionLock.current = false; }
-  }
+  }, [access.selection, canView, navigation, permission, requestPermission]);
+  useEffect(() => {
+    if (!autoOpenCamera || !focused || !active || !canView || !navigation.isFocused() || autoOpened.current) return;
+    autoOpened.current = true;
+    void openCamera();
+  }, [active, autoOpenCamera, canView, focused, navigation, openCamera]);
+  useEffect(() => {
+    if (!autoOpenCamera) return;
+    return navigation.addListener('tabPress', () => {
+      if (navigation.isFocused()) void openCamera();
+    });
+  }, [autoOpenCamera, navigation, openCamera]);
   function onScan(code: string) {
     if (!focused || !active || !canView || !scanGate.current.take()) return;
     setCameraOpen(false);
@@ -96,11 +118,11 @@ export function useInventoryLookup(initialInput?: LookupInput) {
     });
   }
   function clear() {
-    setRequest(null); setMatch(null); setPageNumber(1); form.reset({ kind: 'Product', code: '' });
+    setRequest(null); setMatch(null); setPageNumber(1); form.reset({ kind: 'Auto', code: '' });
   }
   const select = useCallback((value: BarcodeMatch) => { setMatch(value); setPageNumber(1); }, []);
   return { access, canView, form, lookup, inventory, request, resolved, pageNumber, setPageNumber,
-    search, clear, select,
+    search, clear, select, retryOtherKind, kind,
     cameraVisible: cameraOpen && focused && active && canView && !!permission?.granted,
     cameraError, openCamera, onScan, closeCamera: () => { setCameraOpen(false); scanGate.current.close(); },
     failCamera: () => { setCameraOpen(false); scanGate.current.close(); setCameraError('Không thể sử dụng camera. Vui lòng nhập mã bằng tay.'); } };

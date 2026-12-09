@@ -44,6 +44,154 @@ const inventoryLabels = load('src/features/inventory/inventory.labels.ts', {
   '@/lib/number-format': load('src/lib/number-format.ts'),
   './inventory.types': load('src/features/inventory/inventory.types.ts'),
 });
+
+function lookupCameraFixture({ scanner = true, granted = true, allowed = true, ready = true, requestPermission } = {}) {
+  const h = hooks(); const listeners = {}; const values = { kind: 'Auto', code: '' };
+  let focused = true; let lifecycle; let requests = 0;
+  let permission = { granted, canAskAgain: true };
+  let selection = { identity: 'user', signature: 'access', revision: 1, warehouseId: 'warehouse' };
+  const navigation = { isFocused: () => focused, addListener(name, callback) {
+    listeners[name] = callback; return () => { delete listeners[name]; };
+  } };
+  const { useInventoryLookup } = load('src/features/inventory-lookup/hooks/use-inventory-lookup.ts', {
+    react: h.react,
+    'expo-router': { useNavigation: () => navigation, useFocusEffect: callback => h.react.useEffect(() => focused ? callback() : undefined, [focused, callback]) },
+    'expo-camera': { useCameraPermissions: () => [permission, async () => {
+      requests += 1; permission = requestPermission ? await requestPermission() : { granted: false, canAskAgain: false }; return permission;
+    }] },
+    'expo-haptics': { selectionAsync: async () => {} },
+    'react-native': { Platform: { OS: 'web' }, AppState: { currentState: 'active', addEventListener: (_name, callback) => {
+      lifecycle = callback; return { remove() {} };
+    } } },
+    '@hookform/resolvers/zod': { zodResolver() {} },
+    'react-hook-form': { useWatch: ({ name }) => values[name], useForm: () => ({ setValue: (key, value) => { values[key] = value; }, getValues: key => values[key], reset() {} }) },
+    '@tanstack/react-query': { useQuery: () => ({ isSuccess: false }) },
+    '@/config/permission-codes': { P: { INVENTORY_VIEW: 'inventory:view' } },
+    '@/features/warehouse-access/hooks/use-warehouse-access': { useWarehouseAccess: () => ({ ready, selection,
+      warehouse: { id: selection.warehouseId }, profile: { data: { permissions: allowed ? ['inventory:view'] : [] } } }) },
+    '@/features/warehouse-access/warehouse-access': { warehouseQueryKey: (...args) => args },
+    '@/features/warehouse-access/warehouse-access.store': { useWarehouseSelection: { getState: () => selection } },
+    '../inventory-lookup': load('src/features/inventory-lookup/inventory-lookup.ts'),
+    '../inventory-lookup.api': { inventoryLookupApi: {} },
+    '../inventory-lookup.schema': { lookupInputSchema: { safeParse: input => ({ success: !!input?.code, data: input }) } },
+  });
+  const render = () => { let result; for (let i = 0; i < 3; i++) result = h.render(() => useInventoryLookup(undefined, scanner)); return result; };
+  return { render, requests: () => requests, setReady: value => { ready = value; }, setFocused: value => { focused = value; },
+    switchWarehouse: () => { selection = { ...selection, warehouseId: 'other', revision: selection.revision + 1 }; },
+    tabPress: () => listeners.tabPress?.(), background: () => lifecycle('background'), foreground: () => lifecycle('active'), cleanup: h.cleanup };
+}
+
+test('scanner tab auto opens once per visit; scan/close and background keep camera closed until an explicit retry', async () => {
+  const f = lookupCameraFixture();
+  assert.equal(f.render().cameraVisible, true);
+  f.render().onScan('SKU-1');
+  assert.equal(f.render().cameraVisible, false); assert.equal(f.render().request.input.code, 'SKU-1');
+  f.tabPress(); assert.equal(f.render().cameraVisible, true);
+  f.render().closeCamera(); assert.equal(f.render().cameraVisible, false);
+  f.tabPress(); assert.equal(f.render().cameraVisible, true);
+  f.background(); f.foreground(); assert.equal(f.render().cameraVisible, false);
+  f.setFocused(false); assert.equal(f.render().cameraVisible, false);
+  f.setFocused(true); assert.equal(f.render().cameraVisible, true);
+  f.cleanup();
+});
+
+test('Kovia location labels override product mode; plain codes require explicit selection or an explicit retry', () => {
+  const f = lookupCameraFixture(); f.render().form.setValue('kind', 'Product'); f.render().onScan('KOVIA:LOC:RACK:11111111-1111-1111-1111-111111111111');
+  assert.equal(f.render().request.input.kind, 'Location'); assert.equal(f.render().kind, 'Location');
+  f.render().retryOtherKind(); assert.equal(f.render().request.input.kind, 'Location');
+  f.render().form.setValue('kind', 'Product'); f.tabPress(); f.render().onScan('KHU-01-KE-01');
+  assert.equal(f.render().request.input.kind, 'Product');
+  f.render().retryOtherKind(); assert.deepEqual(f.render().request.input, { kind: 'Location', code: 'KHU-01-KE-01' });
+  f.tabPress(); f.render().onScan('KE-01'); assert.equal(f.render().request.input.kind, 'Location');
+  f.cleanup();
+});
+
+test('automatic mode survives scanning an encoded location followed by a product', () => {
+  const f = lookupCameraFixture();
+  f.render().onScan('KOVIA:LOC:RACK:11111111-1111-1111-1111-111111111111');
+  assert.equal(f.render().kind, 'Auto');
+  f.tabPress(); f.render().onScan('SKU-1');
+  assert.equal(f.render().request.input.kind, 'Auto'); f.cleanup();
+});
+
+test('scanner waits for verified warehouse access; ordinary lookup and denied permission never auto open', async () => {
+  for (const options of [{ scanner: false }, { allowed: false }]) {
+    const f = lookupCameraFixture(options); assert.equal(f.render().cameraVisible, false); assert.equal(f.requests(), 0); f.cleanup();
+  }
+  const delayed = lookupCameraFixture({ ready: false });
+  assert.equal(delayed.render().cameraVisible, false); delayed.setReady(true); assert.equal(delayed.render().cameraVisible, true); delayed.cleanup();
+  const denied = lookupCameraFixture({ granted: false }); denied.render(); await tick();
+  assert.equal(denied.render().cameraVisible, false); assert.match(denied.render().cameraError, /từ chối/);
+  assert.equal(denied.requests(), 1); denied.cleanup();
+  const permitted = lookupCameraFixture({ granted: false, requestPermission: async () => ({ granted: true, canAskAgain: true }) });
+  permitted.render(); await tick(); assert.equal(permitted.render().cameraVisible, true); assert.equal(permitted.requests(), 1); permitted.cleanup();
+});
+
+test('permission result cannot open a camera after leaving the scanner or changing warehouses', async () => {
+  for (const change of ['blur', 'warehouse']) {
+    let resolve; const f = lookupCameraFixture({ granted: false, requestPermission: () => new Promise(done => { resolve = done; }) });
+    f.render();
+    if (change === 'blur') f.setFocused(false); else f.switchWarehouse();
+    f.render(); resolve({ granted: true, canAskAgain: true }); await tick();
+    assert.equal(f.render().cameraVisible, false); f.cleanup();
+  }
+});
+
+test('lookup stock cards hide internal rack slots while retaining real slot codes and quantities', () => {
+  const h = hooks();
+  const jsx = (type, props) => ({ type, props });
+  const { StockCard } = load('src/features/inventory-lookup/components/inventory-results/stock-card.tsx', {
+    react: { ...h.react, memo: component => component }, 'react/jsx-runtime': { jsx, jsxs: jsx },
+    'react-native': { View: 'View', Text: 'Text', Pressable: 'Pressable', StyleSheet: { create: value => value } },
+    'lucide-react-native': { MapPin: 'MapPin', ChevronDown: 'ChevronDown', ChevronUp: 'ChevronUp' },
+    '@/components/ui/status-pill': { StatusPill: 'StatusPill' },
+    '@/constants/theme': { FontFamily: {}, Radius: {} }, '@/hooks/use-theme': { useTheme: () => ({}) },
+    '@/features/inventory/inventory.labels': inventoryLabels,
+  });
+  const text = node => Array.isArray(node) ? node.map(text).join('') : node && typeof node === 'object' ? text(node.props?.children) : String(node ?? '');
+  for (const [slotCode, isSystemDefaultSlot, expected] of [['__SYSTEM_DEFAULT__', false, 'Khu vực Z / Kệ R'], ['hidden', true, 'Khu vực Z / Kệ R'], ['S01', false, 'Khu vực Z / Kệ R / S01']]) {
+    const content = text(h.render(() => StockCard({ stock: { zoneCode: 'Z', rackCode: 'R', slotCode, isSystemDefaultSlot,
+      availableQuantity: 5, quantityOnHand: 8, reservedQuantity: 2, holdQuantity: 1 } })));
+    assert.ok(content.includes(expected)); assert.ok(!content.includes('__SYSTEM_DEFAULT__')); assert.ok(!content.includes('Vị trí mặc định'));
+    assert.match(content, /Khả dụng.*5/); assert.ok(content.includes('Hiện có: 8'));
+  }
+  const stock = { sku: 'LOT-ITEM', productName: 'Lot item', slotCode: 'S01', unitName: 'Cái',
+    availableQuantity: 0, quantityOnHand: 8, reservedQuantity: 0, holdQuantity: 8,
+    qualityStatus: 'Good', eligibilityStatus: 'InspectionHold', lotNumber: 'LOT-1', lotStatus: 'Expired',
+    expiryDate: '2026-01-01', manufacturedDate: '2025-01-01' };
+  const render = () => h.render(() => StockCard({ stock, hideProduct: true }));
+  const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node && typeof node === 'object' ? [node, ...nodes(node.props?.children)] : [];
+  assert.ok(!text(render()).includes('Lot item'));
+  assert.ok(text(render()).includes('LOT-1')); assert.ok(text(render()).includes('2026-01-01'));
+  assert.ok(text(render()).includes('Tạm giữ: 8'));
+  assert.ok(nodes(render()).some(node => node.props?.label === 'Hết hạn'));
+  assert.ok(!text(render()).includes('Ngày sản xuất'));
+  nodes(render()).find(node => node.type === 'Pressable').props.onPress();
+  assert.ok(text(render()).includes('Ngày sản xuất: 2025-01-01'));
+  nodes(render()).find(node => node.type === 'Pressable').props.onPress();
+  assert.ok(!text(render()).includes('Ngày sản xuất')); h.cleanup();
+});
+
+test('lookup form collapses after a scan and keeps edit/manual search and camera retry available', () => {
+  const h = hooks(); const jsx = (type, props) => ({ type, props }); let scanned = 0;
+  const { LookupForm } = load('src/features/inventory-lookup/components/inventory-results/lookup-form.tsx', {
+    './lookup-kind-switch': { LookupKindSwitch: 'LookupKindSwitch' },
+    react: h.react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-hook-form': { Controller: 'Controller' },
+    'react-native': { View: 'View', Text: 'Text', TextInput: 'TextInput', Pressable: 'Pressable', StyleSheet: { create: value => value } },
+    'lucide-react-native': { Pencil: 'Pencil', ScanLine: 'ScanLine' },
+    '@/components/ui/button': { Button: 'Button' }, '@/constants/theme': { FontFamily: {}, Radius: {} },
+    '@/hooks/use-theme': { useTheme: () => ({}) },
+  });
+  const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node && typeof node === 'object' ? [node, ...nodes(node.props?.children)] : [];
+  const render = () => nodes(h.render(() => LookupForm({ form: {}, lastCode: 'BH-002', busy: false, onCamera: () => { scanned++; } })));
+  assert.equal(render().filter(node => node.type === 'Controller').length, 1);
+  render().find(node => node.props?.label === 'Quét lại').props.onPress(); assert.equal(scanned, 1);
+  render().find(node => node.type === 'Pressable').props.onPress();
+  assert.equal(render().filter(node => node.type === 'Controller').length, 2);
+  assert.ok(render().some(node => node.props?.label === 'Xem toàn bộ tồn'));
+  render().find(node => node.props?.label === 'Thu gọn').props.onPress();
+  assert.equal(render().filter(node => node.type === 'Controller').length, 1); h.cleanup();
+});
 function navigationTree() {
   return { key: 'root', routeKeySeq: 6, type: 'stack', stale: false, routeNames: ['(app)', '(account)'], index: 1, routes: [
     { key: 'app', name: '(app)', state: { key: 'app-state', routeKeySeq: 5, type: 'tab', stale: false, routeNames: ['index', 'tasks', 'catalog'], index: 1, history: [{ type: 'route', key: 'tasks-tab' }], routes: [

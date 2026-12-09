@@ -3,12 +3,13 @@ import { WorkCompletionActions } from '@/components/work-completion-actions';
 import { useExitProtection, useScreenSubtitle, useScreenExit } from '@/hooks/use-screen-exit';
 import { router } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ChevronRight, CircleCheck, MapPin, Pencil } from 'lucide-react-native';
+import { ChevronRight, CircleCheck, Clock, FileText, MapPin, PackageCheck, Pencil, Warehouse } from 'lucide-react-native';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AlertBanner } from '@/components/ui/alert-banner';
 import { Button } from '@/components/ui/button';
+import { SkeletonCard } from '@/components/ui/skeleton';
 import { StatusPill, type PillTone } from '@/components/ui/status-pill';
 import { P } from '@/config/permission-codes';
 import { FontFamily, MaxContentWidth, Radius } from '@/constants/theme';
@@ -83,8 +84,19 @@ export function ReceivingScreen({ documentId, mode, entryReceiptId }: ReceivingS
       onRefresh={busy ? undefined : () => { void context.refresh(); }}
       ListHeaderComponent={<View style={styles.group}>
         <WorkCompletionActions visible={!busy && !fetching && !error && !editor.target && !allocation.visible && !execution.editor && (mode === 'receiving' ? task?.executionStatus === 'Completed' || receipt?.status === 'Completed' : receipt?.putAwayTaskExecutionStatus === 'Completed')} message={mode === 'receiving' ? 'Đã hoàn tất bước nhận hàng.' : 'Đã hoàn tất cất hàng.'} />
-        <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{mode === 'putaway' ? 'Cất hàng được giao' : 'Nhận hàng được giao'}</Text>
-        {loading && <Text style={[styles.text, { color: theme.textSecondary }]}>Đang tải chứng từ…</Text>}
+        <View style={styles.header}>
+          <View style={[styles.headerIcon, { backgroundColor: theme.backgroundElement }]}>
+            {mode === 'putaway' ? <Warehouse size={24} color={theme.primary} /> : <PackageCheck size={24} color={theme.primary} />}
+          </View>
+          <View style={styles.headerText}>
+            <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{mode === 'putaway' ? 'Cất hàng được giao' : 'Nhận hàng được giao'}</Text>
+            <Text style={[styles.subtitle, { color: theme.textSecondary }]}>{mode === 'putaway' ? 'Đưa hàng đã duyệt về đúng vị trí trong kho' : 'Kiểm đếm, phân loại và gửi duyệt phiếu nhận'}</Text>
+          </View>
+        </View>
+        {loading && <View style={styles.group} accessibilityRole="progressbar" accessibilityLabel="Đang tải chứng từ" accessibilityLiveRegion="polite">
+          <SkeletonCard lines={3} />
+          <SkeletonCard lines={2} />
+        </View>}
         {error && <AlertBanner variant="destructive" title="Chưa tải được chứng từ" description={getApiErrorMessage(error)}>
           <Button label="Tải lại chứng từ" onPress={() => { void context.refresh(); }} loading={fetching} />
         </AlertBanner>}
@@ -105,6 +117,7 @@ export function ReceivingScreen({ documentId, mode, entryReceiptId }: ReceivingS
                 ? 'Đã duyệt biên bản từ chối toàn bộ' : STATUS_LABELS[receipt.status] ?? receipt.status} /></View>
             <View style={[styles.divider, { backgroundColor: theme.border }]} />
             <View style={styles.meta}>
+              <FileText size={16} color={theme.textSecondary} />
               <Text style={[styles.metaLabel, { color: theme.textSecondary }]}>
                 {receipt.inboundRequestId ? 'Yêu cầu' : 'Hình thức nhận'}
               </Text>
@@ -113,10 +126,12 @@ export function ReceivingScreen({ documentId, mode, entryReceiptId }: ReceivingS
               </Text>
             </View>
             <View style={styles.meta}>
+              <Clock size={16} color={theme.textSecondary} />
               <Text style={[styles.metaLabel, { color: theme.textSecondary }]}>Cập nhật</Text>
               <Text style={[styles.metaValue, { color: theme.text }]}>{taskDate(receipt.modifiedAt ?? receipt.createdAt)}</Text>
             </View>
             <View style={styles.meta}>
+              <Warehouse size={16} color={theme.textSecondary} />
               <Text style={[styles.metaLabel, { color: theme.textSecondary }]}>Kho</Text>
               <Text style={[styles.metaValue, { color: theme.text }]}>{receipt.warehouseName}</Text>
             </View>
@@ -131,7 +146,17 @@ export function ReceivingScreen({ documentId, mode, entryReceiptId }: ReceivingS
                 : 'Đang chờ quản lý giao việc cất hàng. Nếu được giao cho bạn, app sẽ tự chuyển sang màn cất.'} />}
           {mode === 'putaway' && <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
             <Text style={[styles.sectionTitle, { color: theme.text }]}>Tiến độ cất hàng</Text>
-            <Text style={[styles.text, { color: theme.textSecondary }]}>Đã cất đủ {receipt.items.filter(item => item.usableQuantity > 0 && item.remainingPutAwayQuantity === 0).length}/{receipt.items.filter(item => item.usableQuantity > 0).length} sản phẩm</Text>
+            {(() => {
+              const total = receipt.items.filter(item => item.usableQuantity > 0).length;
+              const doneCount = receipt.items.filter(item => item.usableQuantity > 0 && item.remainingPutAwayQuantity === 0).length;
+              return <>
+                <Text style={[styles.text, { color: theme.textSecondary }]}>Đã cất đủ {doneCount}/{total} sản phẩm</Text>
+                <View style={[styles.track, { backgroundColor: theme.border }]} accessibilityRole="progressbar"
+                  accessibilityValue={{ min: 0, max: total, now: doneCount }}>
+                  <View style={[styles.fill, { backgroundColor: theme.primary, width: total ? `${Math.round(doneCount / total * 100)}%` : '0%' }]} />
+                </View>
+              </>;
+            })()}
             {canPutAway && <Button label="Cất hàng" disabled={busy || fetching} onPress={allocation.begin} />}
           </View>}
           {receipt.rejectionReason && <AlertBanner title="Yêu cầu chỉnh sửa" description={receipt.rejectionReason} />}
@@ -142,7 +167,7 @@ export function ReceivingScreen({ documentId, mode, entryReceiptId }: ReceivingS
             let step = 0;
             return <>
               {needLocation && <ReceiptStep step={++step} title="Vị trí tại khu chờ cất hàng" done={!!locations.selected}>
-                <Text style={[styles.text, { color: theme.textSecondary }]}>Nơi hàng đang đặt để chờ kiểm duyệt, trước khi cất vào từng vị trí lưu trữ. Tự chọn theo gợi ý của kho; bạn có thể đổi theo thực tế.</Text>
+                <Text style={[styles.text, { color: theme.textSecondary }]}>Nơi hàng đang đặt chờ kiểm duyệt. Đã chọn sẵn theo gợi ý của kho, bạn có thể đổi theo thực tế.</Text>
                 <Pressable accessibilityRole="button" accessibilityLabel={locations.selected ? `Vị trí nhận: ${locations.selected.displayPath}` : 'Chọn vị trí thực tế nhận'}
                   accessibilityState={{ disabled: busy }} disabled={busy} onPress={locations.open}
                   style={({ pressed }) => [styles.picker, { borderColor: theme.border, backgroundColor: theme.backgroundElement }, (busy || pressed) && styles.dim]}>
@@ -183,10 +208,12 @@ export function ReceivingScreen({ documentId, mode, entryReceiptId }: ReceivingS
         {!loading && !error && !receipt && task && <>
           <Text style={[styles.code, { color: theme.text }]}>{task.inboundRequestCode}</Text>
           <Text style={[styles.text, { color: theme.textSecondary }]}>{task.sourceName ?? task.supplierName ?? 'Nguồn nhận theo yêu cầu'} · Còn {task.remainingQuantity} theo đơn vị cơ sở của từng sản phẩm</Text>
-          <AlertBanner title="Kiểm trước nhận: chỉ lượng chấp nhận được ghi tồn chờ duyệt/cất. Phần từ chối vẫn có biên bản, không tăng tồn và không tự đóng lượng còn phải nhận." />
-          {context.permission(P.GOODS_RECEIPTS_CREATE) && <Button label="Lập phiếu thực nhận" disabled={busy || fetching || task.remainingQuantity <= 0} onPress={editor.begin} />}
-            {context.permission(P.GOODS_RECEIPTS_CREATE) && <Button label="Quét phiếu giao hàng bằng AI" variant="outline" disabled={busy || fetching || task.remainingQuantity <= 0}
-              onPress={() => router.push({ pathname: '/(account)/receiving-ocr/[id]', params: { id: documentId } })} />}
+          <AlertBanner title="Chỉ lượng chấp nhận sau kiểm được ghi tồn chờ duyệt/cất" description="Phần từ chối vẫn có biên bản, không tăng tồn và không đóng lượng còn phải nhận." />
+          {context.permission(P.GOODS_RECEIPTS_CREATE) && <View style={styles.actions}>
+            <Button label="Quét phiếu giao hàng bằng AI" disabled={busy || fetching || task.remainingQuantity <= 0}
+              onPress={() => router.push({ pathname: '/(account)/receiving-ocr/[id]', params: { id: documentId } })} />
+            <Button label="Lập phiếu thực nhận thủ công" variant="outline" disabled={busy || fetching || task.remainingQuantity <= 0} onPress={editor.begin} />
+          </View>}
         </>}
         {!loading && !error && !receipt && !task && <AlertBanner title="Không tìm thấy công việc nhận còn hiệu lực trong kho được giao. Công việc có thể đã hoàn tất hoặc được giao lại." />}
         {receipt && <Button label="Kiểm tra thao tác bị gián đoạn" variant="outline" disabled={busy || fetching}
@@ -220,13 +247,17 @@ export function ReceivingScreen({ documentId, mode, entryReceiptId }: ReceivingS
 }
 
 const styles = StyleSheet.create({ root: { flex: 1 }, content: { width: '100%', maxWidth: MaxContentWidth, alignSelf: 'center', padding: 20, gap: 16 },
-  group: { gap: 14 }, title: { fontFamily: FontFamily.bold, fontSize: 26, lineHeight: 35 },
+  group: { gap: 14 }, actions: { gap: 10 }, title: { fontFamily: FontFamily.bold, fontSize: 22, lineHeight: 30 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 14 }, headerText: { flex: 1, gap: 2 },
+  headerIcon: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.xl },
+  subtitle: { fontFamily: FontFamily.regular, fontSize: 14, lineHeight: 20 },
+  track: { height: 8, borderRadius: 4, overflow: 'hidden' }, fill: { height: 8, borderRadius: 4 },
   sectionTitle: { fontFamily: FontFamily.semibold, fontSize: 18, lineHeight: 26 },
   code: { flex: 1, fontFamily: FontFamily.mono, fontSize: 18, lineHeight: 27 }, text: { fontFamily: FontFamily.regular, fontSize: 15, lineHeight: 23 },
   card: { gap: 10, padding: 16, borderWidth: 1, borderRadius: Radius.xl }, cardTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   edit: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 48, paddingHorizontal: 12, borderWidth: 1, borderRadius: Radius.xl },
   editLabel: { fontFamily: FontFamily.semibold, fontSize: 13, lineHeight: 18 }, dim: { opacity: 0.6 }, pill: { flexDirection: 'row' },
-  divider: { height: StyleSheet.hairlineWidth }, meta: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
-  metaLabel: { fontFamily: FontFamily.regular, fontSize: 14, lineHeight: 20 }, metaValue: { flexShrink: 1, fontFamily: FontFamily.medium, fontSize: 14, lineHeight: 20 },
+  divider: { height: StyleSheet.hairlineWidth }, meta: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28 },
+  metaLabel: { fontFamily: FontFamily.regular, fontSize: 14, lineHeight: 20 }, metaValue: { flexShrink: 1, textAlign: 'right', fontFamily: FontFamily.medium, fontSize: 14, lineHeight: 20 },
   picker: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 52, paddingHorizontal: 12, borderWidth: 1, borderRadius: Radius.md },
   pickerText: { flex: 1, fontFamily: FontFamily.medium, fontSize: 14, lineHeight: 20 } });

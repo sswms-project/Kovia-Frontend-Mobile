@@ -25,8 +25,8 @@ export const ReceiptItemCard = memo(function ReceiptItemCard({ item, canPutAway,
       <Text style={[styles.sku, { color: theme.textSecondary }]}>{item.productSKU}</Text>
     </View>
     <View style={styles.row}>
-      <ReceiptItemMetric label="Còn cần cất" value={quantityWithUnit(item.remainingPutAwayQuantity)} />
       <ReceiptItemMetric label="Đã nhận" value={quantityWithUnit(item.receivedQuantity)} />
+      <ReceiptItemMetric label="Còn cần cất" value={quantityWithUnit(item.remainingPutAwayQuantity)} highlight={item.remainingPutAwayQuantity > 0} />
     </View>
     {item.damagedQuantity > 0 && <Text style={[styles.text, { color: theme.error }]}>Hàng hỏng đã ghi nhận: {quantityWithUnit(item.damagedQuantity)}</Text>}
     {item.remainingDamageIsolationQuantity > 0 && <AlertBanner variant="destructive"
@@ -45,16 +45,18 @@ export const ReceiptItemCard = memo(function ReceiptItemCard({ item, canPutAway,
     {canIsolate && item.remainingDamageIsolationQuantity > 0 && <Button label={`Cách biệt hàng hỏng ${item.productSKU}`} variant="outline" disabled={busy} onPress={() => onIsolate(item.id)} />}
   </View>;
 });
-function ReceiptItemMetric({ label, value }: { readonly label: string; readonly value: string }) {
+function ReceiptItemMetric({ label, value, highlight }: { readonly label: string; readonly value: string; readonly highlight?: boolean }) {
   const theme = useTheme();
-  return <View style={styles.metric}>
-    <Text style={[styles.text, { color: theme.textSecondary }]}>{label}</Text>
-    <Text style={[styles.quantity, { color: theme.text }]}>{value}</Text>
+  return <View style={[styles.metric, { backgroundColor: theme.backgroundElement, borderColor: highlight ? theme.primary : 'transparent' }]}>
+    <Text style={[styles.label, { color: theme.textSecondary }]}>{label}</Text>
+    <Text style={[styles.quantity, { color: highlight ? theme.primary : theme.text }]}>{value}</Text>
   </View>;
 }
-const styles = StyleSheet.create({ card: { borderWidth: 1, borderRadius: Radius.lg, padding: 16, gap: 10 },
+const styles = StyleSheet.create({ card: { borderWidth: 1, borderRadius: Radius.xl, padding: 16, gap: 12 },
   title: { fontFamily: FontFamily.semibold, fontSize: 16, lineHeight: 24 },
   sku: { fontFamily: FontFamily.mono, fontSize: 12, lineHeight: 18 },
   quantity: { fontFamily: FontFamily.semibold, fontSize: 18, lineHeight: 27 },
-  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 16 }, metric: { flexBasis: 110, flexGrow: 1, minWidth: 0 },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  metric: { flexBasis: 130, flexGrow: 1, minWidth: 0, padding: 12, borderRadius: Radius.md, borderWidth: 1, gap: 2 },
+  label: { fontFamily: FontFamily.regular, fontSize: 12, lineHeight: 18 },
   text: { fontFamily: FontFamily.regular, fontSize: 14, lineHeight: 22 } });

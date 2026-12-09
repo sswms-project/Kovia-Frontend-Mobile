@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import { Controller } from 'react-hook-form';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,7 +8,6 @@ import { CheckCheck, Search, X } from 'lucide-react-native';
 import { AlertBanner } from '@/components/ui/alert-banner';
 import { Button } from '@/components/ui/button';
 import { FontFamily } from '@/constants/theme';
-import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { useTheme } from '@/hooks/use-theme';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { formatDisplayDate } from '@/lib/date-format';
@@ -26,9 +25,7 @@ export function NotificationsScreen() {
   const insets = useSafeAreaInsets();
   const close = () => router.canGoBack() ? router.back() : router.replace('/');
   const theme = useTheme();
-  const [confirmAll, setConfirmAll] = useState<string | null>(null);
   const profile = state.access.profile.data;
-  const identityKey = JSON.stringify([state.access.selection.identity, state.access.selection.signature]);
   const busy = state.mutation.isPending;
   const { markRead } = state;
   const read = useCallback((id: string) => { void markRead(id); }, [markRead]);
@@ -49,8 +46,8 @@ export function NotificationsScreen() {
         {hasUnread && <View style={[styles.badge, { backgroundColor: theme.errorContainer }]}><Text style={[styles.badgeText, { color: theme.error }]}>Chưa đọc</Text></View>}
       </View>
       <View style={styles.heading}>
-        {state.canView && <Pressable accessibilityRole="button" accessibilityLabel="Đọc tất cả" disabled={busy || state.list.isPending}
-          onPress={() => setConfirmAll(identityKey)} style={[styles.readAll, { backgroundColor: theme.muted }]}>
+        {state.canView && <Pressable accessibilityRole="button" accessibilityLabel="Đọc tất cả" disabled={busy || state.list.isPending || !hasUnread}
+          onPress={() => { void markRead(null); }} style={[styles.readAll, { backgroundColor: theme.muted }]}>
           <CheckCheck size={16} color={theme.primary} /><Text style={[styles.readAllText, { color: theme.primary }]}>Đọc tất cả</Text></Pressable>}
         <Pressable accessibilityRole="button" accessibilityLabel="Đóng thông báo" onPress={close} style={styles.iconButton}><X size={22} color={theme.text} /></Pressable>
       </View>
@@ -87,7 +84,6 @@ export function NotificationsScreen() {
             </View>
             {fieldState.error && <Text accessibilityRole="alert" style={[styles.text, { color: theme.error }]}>{fieldState.error.message}</Text>}
           </View>} />
-          <Button label="Tìm thông báo" variant="outline" onPress={() => { void state.search(); }} />
           {state.list.isPending && <AlertBanner title="Đang tải thông báo…" />}
           {state.list.error && <AlertBanner variant="destructive" title="Chưa thể tải dữ liệu mới" description={getApiErrorMessage(state.list.error)} />}
           {state.mutation.error && <AlertBanner variant="destructive" title="Chưa thể đánh dấu đã đọc" description={getApiErrorMessage(state.mutation.error)} />}
@@ -98,10 +94,6 @@ export function NotificationsScreen() {
         : state.filters.unreadOnly ? 'Bạn không có thông báo mới.' : 'Bạn chưa có thông báo nào.'} /> : undefined}
       onEndReached={state.loadMore} onEndReachedThreshold={0.4}
       ListFooterComponent={state.loadingMore ? <ActivityIndicator style={styles.footer} color={theme.primary} /> : undefined} />
-    <ConfirmationModal visible={confirmAll === identityKey && state.canView} title="Đánh dấu tất cả thông báo đã đọc?"
-      description="Thao tác áp dụng cho tất cả thông báo chưa đọc của tài khoản trong doanh nghiệp này, kể cả các trang và thông báo ngoài bộ lọc hiện tại."
-      busy={busy} error={state.mutation.error} onConfirm={() => { void state.markRead(null).then(success => { if (success) setConfirmAll(null); }); }}
-      onCancel={() => setConfirmAll(null)} />
     </View>
   </View>;
 }

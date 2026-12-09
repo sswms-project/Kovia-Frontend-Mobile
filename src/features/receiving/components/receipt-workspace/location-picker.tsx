@@ -55,4 +55,4 @@ export function LocationPicker({ state, title, excludedId, onChoose }: LocationP
   </Modal>;
 }
 const styles = StyleSheet.create({ root: { flex: 1 }, content: { padding: 20, gap: 12, maxWidth: 640, width: '100%', alignSelf: 'center' },
-  header: { gap: 12 }, title: { fontFamily: FontFamily.bold, fontSize: 24, lineHeight: 32 } });
+  header: { gap: 12 }, title: { fontFamily: FontFamily.bold, fontSize: 22, lineHeight: 30 } });

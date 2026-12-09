@@ -52,6 +52,6 @@ export function ReceiptHistoryModal({ visible, receipt, onClose, onOpenEvidence 
   </Modal>;
 }
 const styles = StyleSheet.create({ root: { flex: 1 }, content: { padding: 20, gap: 14, maxWidth: 640, width: '100%', alignSelf: 'center' },
-  group: { gap: 12 }, card: { padding: 14, borderWidth: 1, borderRadius: Radius.lg, gap: 6 },
-  title: { fontFamily: FontFamily.bold, fontSize: 24, lineHeight: 32 }, name: { fontFamily: FontFamily.semibold, fontSize: 15, lineHeight: 22 },
+  group: { gap: 12 }, card: { padding: 16, borderWidth: 1, borderRadius: Radius.xl, gap: 6 },
+  title: { fontFamily: FontFamily.bold, fontSize: 22, lineHeight: 30 }, name: { fontFamily: FontFamily.semibold, fontSize: 15, lineHeight: 22 },
   text: { fontFamily: FontFamily.regular, fontSize: 14, lineHeight: 21 } });
