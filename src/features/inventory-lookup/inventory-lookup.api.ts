@@ -9,10 +9,20 @@ export const inventoryLookupApi = {
   resolve: async (warehouseId: string, input: LookupInput, signal?: AbortSignal) => {
     nonEmptyDotNetGuidSchema('Vui lòng chọn kho.').parse(warehouseId);
     const parsed = lookupInputSchema.parse(input);
-    const response = await api.get<ApiResponse<unknown>>('/inventory/barcode-lookup', {
-      params: { warehouseId, ...parsed }, signal,
-    });
-    return assertBarcodeScope(barcodeResultSchema.parse(unwrap(response)), warehouseId, parsed.kind);
+    const kinds: ('Product' | 'Location')[] = /^KOVIA:LOC:/i.test(parsed.code) ? ['Location']
+      : parsed.kind === 'Auto' ? ['Product', 'Location'] : [parsed.kind];
+    const matches: BarcodeMatch[] = [];
+    let totalCount = 0;
+    for (const kind of kinds) {
+      if (signal?.aborted) throw new Error('Đã hủy tra cứu mã.');
+      const response = await api.get<ApiResponse<unknown>>('/inventory/barcode-lookup', {
+        params: { warehouseId, code: parsed.code, kind }, signal,
+      });
+      const result = assertBarcodeScope(barcodeResultSchema.parse(unwrap(response)), warehouseId, kind);
+      matches.push(...result.matches);
+      totalCount += result.totalCount;
+    }
+    return { matches: matches.slice(0, 50), totalCount };
   },
   list: async (warehouseId: string, match: BarcodeMatch | null, pageNumber: number, signal?: AbortSignal) => {
     nonEmptyDotNetGuidSchema('Vui lòng chọn kho.').parse(warehouseId);

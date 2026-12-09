@@ -37,7 +37,7 @@ export function useInventoryLookup(initialInput?: LookupInput, autoOpenCamera = 
   const focusGeneration = useRef(0);
   const permissionLock = useRef(false);
   const autoOpened = useRef(false);
-  const form = useForm<LookupInput>({ resolver: zodResolver(lookupInputSchema), defaultValues: initialInput ?? { kind: 'Product', code: '' } });
+  const form = useForm<LookupInput>({ resolver: zodResolver(lookupInputSchema), defaultValues: initialInput ?? { kind: 'Auto', code: '' } });
   const kind = useWatch({ control: form.control, name: 'kind' });
   useFocusEffect(useCallback(() => {
     focusGeneration.current += 1;
@@ -64,13 +64,13 @@ export function useInventoryLookup(initialInput?: LookupInput, autoOpenCamera = 
     enabled: canView && !awaitingSelection, retry: false, staleTime: 15_000,
   });
   function submit(input: LookupInput) {
-    const kind = /^KOVIA:LOC:/i.test(input.code.trim()) ? 'Location' : input.kind;
+    const kind = input.kind !== 'Auto' && /^KOVIA:LOC:/i.test(input.code.trim()) ? 'Location' : input.kind;
     form.setValue('kind', kind);
     setMatch(null); setPageNumber(1);
     setRequest((previous) => ({ input: { ...input, kind }, attempt: (previous?.attempt ?? 0) + 1 }));
   }
   function retryOtherKind() {
-    if (!request || /^KOVIA:LOC:/i.test(request.input.code)) return;
+    if (!request || request.input.kind === 'Auto' || /^KOVIA:LOC:/i.test(request.input.code)) return;
     form.setValue('code', request.input.code);
     submit({ ...request.input, kind: request.input.kind === 'Product' ? 'Location' : 'Product' });
   }
@@ -118,7 +118,7 @@ export function useInventoryLookup(initialInput?: LookupInput, autoOpenCamera = 
     });
   }
   function clear() {
-    setRequest(null); setMatch(null); setPageNumber(1); form.reset({ kind: 'Product', code: '' });
+    setRequest(null); setMatch(null); setPageNumber(1); form.reset({ kind: 'Auto', code: '' });
   }
   const select = useCallback((value: BarcodeMatch) => { setMatch(value); setPageNumber(1); }, []);
   return { access, canView, form, lookup, inventory, request, resolved, pageNumber, setPageNumber,

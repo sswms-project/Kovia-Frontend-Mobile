@@ -19,7 +19,7 @@ export function BarcodeCamera({ visible, onScan, onClose, onFailure, kind, onKin
   if (!visible) return null;
   return <Modal visible animationType="slide" onRequestClose={onClose}>
     <View style={[styles.root, { backgroundColor: theme.background }]}>
-      <ScannerScreen title={kind === 'Location' ? 'Quét mã vị trí' : 'Quét mã sản phẩm'} locationHint={warehouseName}
+      <ScannerScreen title={kind === 'Auto' ? 'Quét mã tra cứu' : kind === 'Location' ? 'Quét mã vị trí' : 'Quét mã sản phẩm'} locationHint={warehouseName}
         onScan={onScan} onClose={onClose} onCameraFailure={onFailure} />
       <SafeAreaView edges={['bottom']} style={styles.switch}><LookupKindSwitch kind={kind} onChange={onKindChange} /></SafeAreaView>
     </View>

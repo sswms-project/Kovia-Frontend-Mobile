@@ -42,7 +42,7 @@ const stock = (changes = {}) => ({ id: productId, productId, sku: 'SKU-1', produ
 const list = (items = [stock()]) => ({ items, totalCount: items.length, pageNumber: 1, pageSize: 20, snapshotAt: '2026-10-19T08:00:00Z' });
 function fixture(response) {
   const calls = [];
-  const api = sourceLoader({ '@/lib/api': { api: { get: async (...args) => { calls.push(args); return { data: { data: response } }; } },
+  const api = sourceLoader({ '@/lib/api': { api: { get: async (...args) => { calls.push(args); return { data: { data: typeof response === 'function' ? await response(...args) : response } }; } },
     unwrap: (value) => value.data.data } })('src/features/inventory-lookup/inventory-lookup.api.ts').inventoryLookupApi;
   return { api, calls };
 }
@@ -96,4 +96,41 @@ test('lookup validates warehouse before sending any request', async () => {
   const target = fixture({ matches: [], totalCount: 0 });
   await assert.rejects(target.api.resolve('', { kind: 'Location', code: 'S' }));
   assert.equal(target.calls.length, 0);
+});
+
+test('auto finds a plain rack label on the first lookup without sending Auto to the backend', async () => {
+  const target = fixture((_url, { params }) => params.kind === 'Product' ? { matches: [], totalCount: 0 }
+    : { matches: [match({ type: 'Rack', code: 'KHU-01-KE-01' })], totalCount: 1 });
+  const result = await target.api.resolve(warehouseId, { kind: 'Auto', code: 'KHU-01-KE-01' });
+  assert.equal(result.totalCount, 1); assert.equal(result.matches[0].type, 'Rack');
+  assert.deepEqual(target.calls.map(call => call[1].params.kind), ['Product', 'Location']);
+  assert.ok(target.calls.every(call => call[1].params.warehouseId === warehouseId));
+});
+
+test('auto preserves product/location collisions and reports empty only after checking both kinds', async () => {
+  const target = fixture((_url, { params }) => ({ matches: [match({ type: params.kind === 'Product' ? 'Product' : 'Rack' })], totalCount: 1 }));
+  assert.equal((await target.api.resolve(warehouseId, { kind: 'Auto', code: 'SAME' })).totalCount, 2);
+  const empty = fixture({ matches: [], totalCount: 0 });
+  assert.equal((await empty.api.resolve(warehouseId, { kind: 'Auto', code: 'NONE' })).totalCount, 0);
+  assert.equal(empty.calls.length, 2);
+});
+
+test('auto never turns permission/network errors, aborted requests or foreign scope into partial success', async () => {
+  const failing = fixture((_url, { params }) => {
+    if (params.kind === 'Location') throw new Error('403');
+    return { matches: [match()], totalCount: 1 };
+  });
+  await assert.rejects(failing.api.resolve(warehouseId, { kind: 'Auto', code: 'SAME' }), /403/);
+  const foreign = fixture((_url, { params }) => ({ matches: [match({ type: params.kind === 'Product' ? 'Product' : 'Rack', warehouseId: otherId })], totalCount: 1 }));
+  await assert.rejects(foreign.api.resolve(warehouseId, { kind: 'Auto', code: 'SAME' }));
+  const controller = new AbortController();
+  const aborted = fixture(() => { controller.abort(); return { matches: [], totalCount: 0 }; });
+  await assert.rejects(aborted.api.resolve(warehouseId, { kind: 'Auto', code: 'SAME' }, controller.signal));
+  assert.equal(aborted.calls.length, 1);
+});
+
+test('encoded Kovia location labels need only one scoped location request', async () => {
+  const target = fixture({ matches: [match({ type: 'Rack' })], totalCount: 1 });
+  await target.api.resolve(warehouseId, { kind: 'Auto', code: `KOVIA:LOC:RACK:${productId}` });
+  assert.equal(target.calls.length, 1); assert.equal(target.calls[0][1].params.kind, 'Location');
 });
