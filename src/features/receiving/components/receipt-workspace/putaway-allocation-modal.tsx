@@ -126,8 +126,8 @@ export function PutawayAllocationModal({ state, locations, receipt, suggestions,
   </Modal>;
 }
 const styles = StyleSheet.create({ root: { flex: 1 }, content: { width: '100%', maxWidth: 640, alignSelf: 'center', padding: 20, gap: 16 },
-  group: { gap: 14 }, card: { borderWidth: 1, borderRadius: Radius.lg, padding: 16, gap: 12 },
-  title: { fontFamily: FontFamily.bold, fontSize: 25, lineHeight: 34 }, kicker: { fontFamily: FontFamily.semibold, fontSize: 12, lineHeight: 18 },
+  group: { gap: 14 }, card: { borderWidth: 1, borderRadius: Radius.xl, padding: 16, gap: 12 },
+  title: { fontFamily: FontFamily.bold, fontSize: 22, lineHeight: 30 }, kicker: { fontFamily: FontFamily.semibold, fontSize: 12, lineHeight: 18 },
   name: { fontFamily: FontFamily.semibold, fontSize: 16, lineHeight: 24 }, text: { fontFamily: FontFamily.regular, fontSize: 13, lineHeight: 20 },
   footer: { borderTopWidth: 1, paddingHorizontal: 20, paddingVertical: 12, gap: 10, width: '100%', maxWidth: 640, alignSelf: 'center' },
-  reasons: { gap: 8 }, reason: { minHeight: 44, justifyContent: 'center', borderWidth: 1, borderRadius: Radius.md, padding: 12 } });
+  reasons: { gap: 8 }, reason: { minHeight: 48, justifyContent: 'center', borderWidth: 1, borderRadius: Radius.md, padding: 12 } });

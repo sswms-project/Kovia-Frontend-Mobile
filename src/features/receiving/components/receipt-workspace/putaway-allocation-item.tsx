@@ -38,9 +38,11 @@ export function PutawayAllocationItem({ item, state, suggestions, suggesting, on
       </View>
       <Chevron size={20} color={theme.primary} />
     </Pressable>
-    <Text style={[styles.name, { color: diff < 0 ? theme.error : theme.primary }]}>
-      {diff === 0 ? 'Đã phân bổ đủ' : `${diff < 0 ? 'Vượt' : 'Còn thiếu'} ${formatQuantity(Math.abs(diff), 6)} ${item.baseUnitName}`}
-    </Text>
+    <View style={[styles.status, { backgroundColor: theme.backgroundElement, borderColor: diff < 0 ? theme.error : diff === 0 ? theme.primary : theme.border }]}>
+      <Text style={[styles.name, { color: diff < 0 ? theme.error : theme.primary }]}>
+        {diff === 0 ? 'Đã phân bổ đủ' : `${diff < 0 ? 'Vượt' : 'Còn thiếu'} ${formatQuantity(Math.abs(diff), 6)} ${item.baseUnitName}`}
+      </Text>
+    </View>
     {collapsed && <Text style={[styles.text, { color: theme.textSecondary }]}>{entries.map(({ line }) => `${line.destination?.displayPath ?? 'Chưa chọn vị trí'} × ${quantityInput(line.enteredQuantity)}`).join('; ')}</Text>}
     {!collapsed && entries.map(({ field, index, line }) => {
       const row = state.allocation?.rows[index];
@@ -89,8 +91,9 @@ export function PutawayAllocationItem({ item, state, suggestions, suggesting, on
     <Button label="Chia sang vị trí khác" variant="outline" disabled={locked} onPress={() => { setCollapsed(false); state.add(item.id); }} />
   </View>;
 }
-const styles = StyleSheet.create({ card: { borderWidth: 1, borderRadius: Radius.lg, padding: 16, gap: 12 },
+const styles = StyleSheet.create({ card: { borderWidth: 1, borderRadius: Radius.xl, padding: 16, gap: 12 },
+  status: { paddingHorizontal: 12, paddingVertical: 8, borderWidth: 1, borderRadius: Radius.md },
   heading: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48 }, headingText: { flex: 1 },
   name: { fontFamily: FontFamily.semibold, fontSize: 15, lineHeight: 23 }, text: { fontFamily: FontFamily.regular, fontSize: 13, lineHeight: 20 },
   line: { borderTopWidth: 1, paddingTop: 16, gap: 10 }, group: { gap: 8 }, units: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  unit: { minHeight: 44, paddingHorizontal: 16, paddingVertical: 10, borderWidth: 1, borderRadius: Radius.md, justifyContent: 'center' } });
+  unit: { minHeight: 48, minWidth: 64, alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10, borderWidth: 1, borderRadius: Radius.md, justifyContent: 'center' } });

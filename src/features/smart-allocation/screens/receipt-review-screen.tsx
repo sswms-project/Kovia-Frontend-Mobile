@@ -68,5 +68,5 @@ function ReceiptReviewWorkspace() {
 }
 const styles = StyleSheet.create({ root: { flex: 1 }, content: { padding: 20, paddingBottom: 48, gap: 16, width: '100%', maxWidth: 760, alignSelf: 'center' },
   section: { gap: 12 }, card: { padding: 16, gap: 12, borderWidth: 1, borderRadius: Radius.lg },
-  heading: { fontFamily: FontFamily.bold, fontSize: 26, lineHeight: 34 }, title: { fontFamily: FontFamily.semibold, fontSize: 17, lineHeight: 25 },
+  heading: { fontFamily: FontFamily.bold, fontSize: 22, lineHeight: 30 }, title: { fontFamily: FontFamily.semibold, fontSize: 17, lineHeight: 25 },
   text: { fontFamily: FontFamily.regular, fontSize: 14, lineHeight: 22 } });

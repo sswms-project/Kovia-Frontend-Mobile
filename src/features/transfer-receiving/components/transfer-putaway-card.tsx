@@ -34,5 +34,5 @@ export const TransferPutAwayHistoryCard = memo(function TransferPutAwayHistoryCa
     {event.note && <Text style={[styles.text, { color: theme.text }]}>{event.note}</Text>}
   </View>;
 });
-const styles = StyleSheet.create({ card: { borderWidth: 1, borderRadius: Radius.lg, padding: 16, gap: 10 },
+const styles = StyleSheet.create({ card: { borderWidth: 1, borderRadius: Radius.xl, padding: 16, gap: 12 },
   heading: { fontFamily: FontFamily.semibold, fontSize: 17, lineHeight: 24 }, text: { fontFamily: FontFamily.regular, fontSize: 14, lineHeight: 22 } });

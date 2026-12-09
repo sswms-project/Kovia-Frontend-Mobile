@@ -350,7 +350,7 @@ const styles = StyleSheet.create({
   content: { width: '100%', maxWidth: MaxContentWidth, alignSelf: 'center', padding: 20, paddingBottom: 32, gap: 16 },
   listHeader: { gap: 16 },
   titleBlock: { gap: 4 },
-  title: { fontFamily: FontFamily.bold, fontSize: 26, lineHeight: 34 },
+  title: { fontFamily: FontFamily.bold, fontSize: 22, lineHeight: 30 },
   stepper: { flexDirection: 'row', gap: 8 },
   step: { flex: 1, gap: 8 },
   stepBar: { height: 4, borderRadius: Radius.sm },

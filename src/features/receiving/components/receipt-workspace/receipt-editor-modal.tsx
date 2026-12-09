@@ -131,5 +131,5 @@ export function ReceiptEditorModal({ state, receipt, locations, documents, refus
   </Modal>;
 }
 const styles = StyleSheet.create({ root: { flex: 1 }, content: { width: '100%', maxWidth: 640, alignSelf: 'center', padding: 20, gap: 16 },
-  group: { gap: 14 }, title: { fontFamily: FontFamily.bold, fontSize: 25, lineHeight: 34 },
+  group: { gap: 14 }, title: { fontFamily: FontFamily.bold, fontSize: 22, lineHeight: 30 },
   sectionTitle: { fontFamily: FontFamily.semibold, fontSize: 16, lineHeight: 24 } });

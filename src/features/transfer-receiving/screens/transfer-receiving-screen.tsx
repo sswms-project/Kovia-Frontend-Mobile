@@ -123,5 +123,5 @@ export function TransferReceivingScreen({ transferId, shipmentId, mode }: {
 }
 function Separator() { return <View style={styles.separator} />; }
 const styles = StyleSheet.create({ root: { flex: 1 }, content: { width: '100%', maxWidth: 760, alignSelf: 'center', padding: 20, paddingBottom: 48 },
-  header: { gap: 16, paddingBottom: 16 }, separator: { height: 14 }, title: { fontFamily: FontFamily.bold, fontSize: 26, lineHeight: 34 },
+  header: { gap: 16, paddingBottom: 16 }, separator: { height: 14 }, title: { fontFamily: FontFamily.bold, fontSize: 22, lineHeight: 30 },
   section: { fontFamily: FontFamily.semibold, fontSize: 18, lineHeight: 26 }, text: { fontFamily: FontFamily.regular, fontSize: 14, lineHeight: 22 } });

@@ -67,4 +67,4 @@ export function PutAwayEditorModal({ state, receipt }: PutAwayEditorModalProps) 
   </Modal>;
 }
 const styles = StyleSheet.create({ root: { flex: 1 }, content: { width: '100%', maxWidth: 640, alignSelf: 'center', padding: 20, gap: 18 },
-  title: { fontFamily: FontFamily.bold, fontSize: 25, lineHeight: 34 }, text: { fontFamily: FontFamily.regular, fontSize: 15, lineHeight: 23 } });
+  title: { fontFamily: FontFamily.bold, fontSize: 22, lineHeight: 30 }, text: { fontFamily: FontFamily.regular, fontSize: 15, lineHeight: 23 } });
