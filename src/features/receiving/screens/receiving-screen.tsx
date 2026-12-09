@@ -1,3 +1,4 @@
+import { FormDraftStatus } from '@/components/form-draft-status';
 import { WorkCompletionActions } from '@/components/work-completion-actions';
 import { useExitProtection, useScreenSubtitle, useScreenExit } from '@/hooks/use-screen-exit';
 import { router } from 'expo-router';
@@ -188,6 +189,8 @@ export function ReceivingScreen({ documentId, mode, entryReceiptId }: ReceivingS
               onPress={() => router.push({ pathname: '/(account)/receiving-ocr/[id]', params: { id: documentId } })} />}
         </>}
         {!loading && !error && !receipt && !task && <AlertBanner title="Không tìm thấy công việc nhận còn hiệu lực trong kho được giao. Công việc có thể đã hoàn tất hoặc được giao lại." />}
+        {receipt && <Button label="Kiểm tra thao tác bị gián đoạn" variant="outline" disabled={busy || fetching}
+          onPress={() => { void execution.resolveStoredPending(); }} />}
         {execution.notice && <AlertBanner title={execution.notice} />}
       </View>}
       ListFooterComponent={!loading && !error && receipt && task && task.remainingQuantity > 0 && ['Approved', 'Completed'].includes(receipt.status) ? <Button
@@ -208,7 +211,9 @@ export function ReceivingScreen({ documentId, mode, entryReceiptId }: ReceivingS
     {!execution.editor && <ConfirmationModal visible={!!execution.target} title="Xác nhận kết quả nhận hàng?"
       description={receipt?.arrivalConfirmedAt ? 'Gửi lại phiên bản phân loại để người có quyền duyệt. Hàng đã nhận vẫn được tạm giữ và không được cộng thêm.'
         : 'Chỉ phần chấp nhận sau kiểm được ghi tồn. Phần từ chối đã được bên giao giữ/mang về và không ghi vào kho. Chỉ xác nhận sau khi kiểm và đối chiếu bằng chứng.'}
-      busy={busy} error={execution.mutation.error} onConfirm={() => { void execution.confirm(); }} onCancel={execution.cancelConfirmation} />}
+      busy={busy} error={execution.mutation.error} onConfirm={() => { void execution.confirm(); }} onCancel={execution.cancelConfirmation}>
+        <FormDraftStatus state={execution.draft} disabled={busy} onReconcile={() => { void execution.resolveDraftPending(); }} />
+      </ConfirmationModal>}
     <ReceiptHistoryModal visible={historyKey === context.contextKey} receipt={receipt} onClose={() => setHistoryKey(null)} onOpenEvidence={file => { void evidence.open(file); }} />
     <EvidencePreview state={evidence} />
   </SafeAreaView>;

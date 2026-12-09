@@ -1,3 +1,4 @@
+import { FormDraftStatus } from '@/components/form-draft-status';
 import { WorkScreenHeader } from '@/components/work-screen-header';
 import { useModalExit } from '@/hooks/use-screen-exit';
 import { useCallback, useRef } from 'react';
@@ -32,7 +33,7 @@ export function PutawayAllocationModal({ state, locations, receipt, suggestions,
   const close = useModalExit(state.close);
   const list = useRef<FlatList<Receipt['items'][number]>>(null);
   const showReason = useCallback(() => list.current?.scrollToEnd({ animated: true }), []);
-  const locked = state.frozen || state.mutation.isPending;
+  const locked = state.frozen || state.mutation.isPending || state.draft.recovery.status !== 'ready';
   const allocation = state.allocation;
   const scanLocationCount = state.values.lines.filter(line => line.destination).length;
   const scannedLocationCount = allocation?.rows.filter(row => row.confirmed).length ?? 0;
@@ -48,6 +49,7 @@ export function PutawayAllocationModal({ state, locations, receipt, suggestions,
       <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <FlatList ref={list} data={items} keyExtractor={item => item.id} renderItem={renderItem} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}
           ListHeaderComponent={<View style={styles.group}>
+            <FormDraftStatus state={state.draft} disabled={state.mutation.isPending} onReconcile={() => { void state.resolveDraftPending(); }} />
             <Text style={[styles.kicker, { color: theme.primary }]}>CẤT HÀNG</Text>
             <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{receipt?.receiptCode}</Text>
             {receipt && <Text style={[styles.text, { color: theme.textSecondary }]}>

@@ -167,3 +167,15 @@ test('return schema matches current DTO and rejects missing approved placement f
   assert.equal(goodsReturnSchema.safeParse({ ...value, items: [{ ...item, quantity: -1 }] }).success, false);
   assert.equal(goodsReturnSchema.safeParse({ ...value, stockIssueRequestId: '' }).success, false);
 });
+
+test('resolving a pending command preserves editable content instead of deleting the saved form', async () => {
+  const f=fixture();const storage=f.load('src/lib/form-draft-storage.ts').formDraftStorage;
+  const scope=JSON.stringify(['api','user','warehouse','receipt','document','new']);
+  const operation={operation:'CreateReceipt',commandId:'cmd',fingerprint:'hash',documentId:'document',expectedVersion:'AQ=='};
+  await storage.write({...draft(scope),pending:true,operation,values:{receiptCode:'MY-CODE',lines:[{receivedQty:3,exceptionReason:'Giao thiếu'}]}},()=>{});
+  await storage.resolvePending(scope,operation,()=>{});
+  const restored=await storage.read(scope);
+  assert.equal(restored.pending,false);assert.equal(restored.operation,undefined);
+  assert.equal(restored.values.receiptCode,'MY-CODE');assert.equal(restored.values.lines[0].receivedQty,3);
+  assert.equal((await storage.pending(scope)).length,0);
+});

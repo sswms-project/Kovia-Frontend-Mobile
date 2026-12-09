@@ -152,10 +152,23 @@ export const formDraftStorage = {
     const existing = await readKey(key);
     assertCurrent();
     if (!existing) return;
-    if (existing.scope !== scope || !existing.pending || JSON.stringify(existing.operation) !== JSON.stringify(expected))
+    if (existing.scope !== scope || !existing.pending || JSON.stringify(existing.operation) !== JSON.stringify(pendingOperationSchema.parse(expected)))
       throw new Error('Lệnh đang chờ đã thay đổi. Vui lòng kiểm tra lại trước khi đối soát.');
     scopeEpochs.set(scope, (scopeEpochs.get(scope) ?? 0) + 1);
-    await erase(key);
+    // Keep the editable snapshot for explicit recovery/reconciliation; never retain scan proof.
+    // Update the committed bank atomically using the same double-bank protocol as normal saves.
+    const restored = { ...existing, pending: false, operation: undefined, savedAt: Date.now() };
+    const text = JSON.stringify(restored);
+    const count = Math.ceil(text.length / chunkSize);
+    if (count > maxChunks) throw new Error('Nội dung bản nháp vượt giới hạn lưu trữ.');
+    const pointer = pointerSchema.parse(JSON.parse(await SecureStore.getItemAsync(`${key}.pointer`) ?? 'null'));
+    const bank = pointer.bank === 'a' ? 'b' : 'a';
+    for (let number = 0; number < count; number++) {
+      assertCurrent();
+      await SecureStore.setItemAsync(`${key}.${bank}.${number}`, text.slice(number * chunkSize, (number + 1) * chunkSize), options);
+    }
+    assertCurrent();
+    await SecureStore.setItemAsync(`${key}.pointer`, JSON.stringify({ bank, count }), options);
   }),
   clear: () => {
     epoch++;
