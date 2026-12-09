@@ -120,7 +120,7 @@ const styles = StyleSheet.create({
   kicker: { flex: 1, fontFamily: FontFamily.medium, fontSize: 13, lineHeight: 18 },
   pills: { flexDirection: 'row', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' },
   title: { fontFamily: FontFamily.semibold, fontSize: 16, lineHeight: 24 },
-  compare: { flexDirection: 'row', gap: 12, padding: 12, borderRadius: Radius.lg },
+  compare: { flexDirection: 'row', gap: 12, padding: 12, borderRadius: Radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: 'transparent' },
   divider: { width: 1, alignSelf: 'stretch' },
   stat: { flex: 1, gap: 4 },
   caption: { fontFamily: FontFamily.regular, fontSize: 12, lineHeight: 16 },
