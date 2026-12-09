@@ -241,14 +241,14 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
 
   const reviewing = !!review && !context.task.isError && item?.status !== 'Failed';
   const canDraft = reviewing && context.permission(P.GOODS_RECEIPTS_CREATE) && parsedCode.success && !ocr.documentImport.isError && !ocr.documentImport.isFetching && !completion.checking && !completion.pending && (receiptCreated || draft.recovery.status === 'ready');
+  const canSubmit = context.permission(P.GOODS_RECEIPTS_SUBMIT);
   const step = canDraft ? 2 : ocr.importId ? 1 : 0;
   const notice = receiptCreated ? 'Đã tạo phiếu nháp. Tiếp tục gửi duyệt trên chính phiếu này hoặc mở phiếu để chỉnh sửa.'
-    : canDraft ? 'Kiểm tra số liệu rồi chọn lưu nháp hoặc gửi duyệt. Lưu nháp chưa tăng tồn.'
+    : canDraft ? (canSubmit ? 'Kiểm tra số liệu rồi gửi duyệt. Nội dung đang nhập được tự động lưu nháp.' : 'Kiểm tra số liệu rồi lưu tạo phiếu nháp. Lưu nháp chưa tăng tồn.')
     : !parsedCode.success ? 'Nhập mã phiếu nhận hợp lệ trước khi tạo nháp.'
     : ocr.reviewNeedsRefresh ? 'Đã lưu. Tải lại kết quả kiểm tra trước khi tạo nháp.' : isDirty ? 'Lưu thay đổi trước khi tạo phiếu nháp.' : 'Xử lý hết lỗi rồi lưu lại để tạo phiếu nháp.';
   // The header sits above the line list, so name its invalid fields next to the save button.
   const invalidHeader = HEADER_KEYS.filter(key => errors.header?.[key]).map(key => HEADER_ROWS[key].label);
-  const canSubmit = context.permission(P.GOODS_RECEIPTS_SUBMIT);
   const hasRefused = watchedLines?.some(line => Number(line.damagedQuantity) > 0);
   const hasAccepted = watchedLines?.some(line => Number(line.confirmedQuantity) > Number(line.damagedQuantity || 0));
   const complete = (submit: boolean) => {
@@ -287,7 +287,8 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
     {(completion.pending || completion.checking) && <Button label="Kiểm tra lại trạng thái" variant="outline" loading={completion.busy}
       disabled={busy} onPress={() => void completion.reconcile()} />}
     {completion.creationUncertain && <AlertBanner title="Cần kiểm tra kết quả tạo nháp" description="Chọn lại thao tác lưu bên dưới để kiểm tra và tiếp tục trên cùng chứng từ. Nội dung được giữ nguyên trong lúc chưa rõ kết quả." />}
-    {!receiptCreated && <Button label="Lưu và tạo nháp" variant="outline" loading={completion.busy} disabled={busy || !canDraft}
+    {/* Nội dung rà soát đã tự lưu nháp; chỉ người không có quyền gửi duyệt mới cần tạo phiếu nháp. */}
+    {!receiptCreated && !canSubmit && <Button label="Lưu và tạo nháp" variant="outline" loading={completion.busy} disabled={busy || !canDraft}
       onPress={() => complete(false)}
       renderIcon={color => <FilePlus2 size={18} color={color} />} />
     }
