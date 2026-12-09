@@ -5,7 +5,7 @@ import { nonEmptyDotNetGuidSchema } from '@/lib/dotnet-guid.schema';
 const id = nonEmptyDotNetGuidSchema('Mã định danh không hợp lệ.');
 const nullableText = z.string().nullable();
 export const lookupInputSchema = z.object({
-  kind: z.enum(['Product', 'Location']),
+  kind: z.enum(['Auto', 'Product', 'Location']),
   code: z.string().max(512, 'Mã tra cứu không được vượt quá 512 ký tự.')
     .refine((value) => !/\p{Cc}/u.test(value), 'Mã tra cứu không được chứa ký tự điều khiển.')
     .transform((value) => value.trim()).pipe(z.string().min(1, 'Vui lòng nhập mã tra cứu.')),

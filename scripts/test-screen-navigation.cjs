@@ -46,7 +46,7 @@ const inventoryLabels = load('src/features/inventory/inventory.labels.ts', {
 });
 
 function lookupCameraFixture({ scanner = true, granted = true, allowed = true, ready = true, requestPermission } = {}) {
-  const h = hooks(); const listeners = {}; const values = { kind: 'Product', code: '' };
+  const h = hooks(); const listeners = {}; const values = { kind: 'Auto', code: '' };
   let focused = true; let lifecycle; let requests = 0;
   let permission = { granted, canAskAgain: true };
   let selection = { identity: 'user', signature: 'access', revision: 1, warehouseId: 'warehouse' };
@@ -96,7 +96,7 @@ test('scanner tab auto opens once per visit; scan/close and background keep came
 });
 
 test('Kovia location labels override product mode; plain codes require explicit selection or an explicit retry', () => {
-  const f = lookupCameraFixture(); f.render().onScan('KOVIA:LOC:RACK:11111111-1111-1111-1111-111111111111');
+  const f = lookupCameraFixture(); f.render().form.setValue('kind', 'Product'); f.render().onScan('KOVIA:LOC:RACK:11111111-1111-1111-1111-111111111111');
   assert.equal(f.render().request.input.kind, 'Location'); assert.equal(f.render().kind, 'Location');
   f.render().retryOtherKind(); assert.equal(f.render().request.input.kind, 'Location');
   f.render().form.setValue('kind', 'Product'); f.tabPress(); f.render().onScan('KHU-01-KE-01');
@@ -104,6 +104,14 @@ test('Kovia location labels override product mode; plain codes require explicit 
   f.render().retryOtherKind(); assert.deepEqual(f.render().request.input, { kind: 'Location', code: 'KHU-01-KE-01' });
   f.tabPress(); f.render().onScan('KE-01'); assert.equal(f.render().request.input.kind, 'Location');
   f.cleanup();
+});
+
+test('automatic mode survives scanning an encoded location followed by a product', () => {
+  const f = lookupCameraFixture();
+  f.render().onScan('KOVIA:LOC:RACK:11111111-1111-1111-1111-111111111111');
+  assert.equal(f.render().kind, 'Auto');
+  f.tabPress(); f.render().onScan('SKU-1');
+  assert.equal(f.render().request.input.kind, 'Auto'); f.cleanup();
 });
 
 test('scanner waits for verified warehouse access; ordinary lookup and denied permission never auto open', async () => {

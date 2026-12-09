@@ -22,7 +22,7 @@ export function InventoryLookupScreen({ scanner = false, initialInput }: { reado
   const select = state.select;
   const productId = state.resolved?.type === 'Product' ? state.resolved.id : undefined;
   const renderRow = useCallback(({ item }: { item: InventoryStock | BarcodeMatch }) => 'type' in item
-    ? <Button label={`${item.displayPath} · ${item.name}`} variant="outline" onPress={() => select(item)} />
+    ? <Button label={`${item.type === 'Product' ? 'Sản phẩm' : item.type === 'Zone' ? 'Khu vực' : item.type === 'Rack' ? 'Kệ' : 'Ô'} · ${item.displayPath} · ${item.name}`} variant="outline" onPress={() => select(item)} />
     : <StockCard stock={item} hideProduct={!!productId && item.productId === productId} />, [productId, select]);
   if (!state.canView) return <SafeAreaView style={[styles.root, { backgroundColor: theme.background }]}>
     <View style={styles.content}>
@@ -56,11 +56,13 @@ export function InventoryLookupScreen({ scanner = false, initialInput }: { reado
             <Button label="Thử tra mã lại" variant="outline" onPress={() => { void state.lookup.refetch(); }} />
           </>}
           {!!state.request && state.lookup.isSuccess && !state.resolved && <>
-            <AlertBanner title={state.lookup.data.totalCount === 0 ? 'Không tìm thấy mã trong kho được phép truy cập.'
+            <AlertBanner title={state.lookup.data.totalCount === 0 ? (state.request.input.kind === 'Auto'
+              ? 'Không tìm thấy sản phẩm hoặc vị trí khớp mã trong kho đang chọn.'
+              : state.request.input.kind === 'Product' ? 'Không tìm thấy sản phẩm khớp mã trong kho đang chọn.' : 'Không tìm thấy vị trí khớp mã trong kho đang chọn.')
               : `Có ${state.lookup.data.totalCount} kết quả. Chọn đúng sản phẩm hoặc vị trí.`}
               description={state.lookup.data.totalCount > 50 ? 'Chỉ hiển thị 50 kết quả. Nhập mã đầy đủ hơn để thu hẹp.' : undefined} />
-            {state.lookup.data.totalCount === 0 && !/^KOVIA:LOC:/i.test(state.request.input.code) &&
-              <Button label={state.request.input.kind === 'Product' ? 'Tra mã này như vị trí' : 'Tra mã này như sản phẩm'}
+            {state.lookup.data.totalCount === 0 && state.request.input.kind !== 'Auto' && !/^KOVIA:LOC:/i.test(state.request.input.code) &&
+              <Button label={state.request.input.kind === 'Product' ? 'Tìm vị trí' : 'Tìm sản phẩm'}
                 variant="outline" onPress={state.retryOtherKind} />}
           </>}
           {state.resolved && <View style={[styles.result, { backgroundColor: theme.card, borderColor: theme.border }]}>
