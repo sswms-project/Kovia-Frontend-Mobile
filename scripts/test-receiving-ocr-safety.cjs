@@ -143,7 +143,7 @@ test('committed draft result survives refresh failure and cannot leak into anoth
   assert.equal(f.render().goodsReceiptId, null);
 });
 
-test('OCR dirty review survives refetch, registers discard and confirms file replacement; remaining uses base unit', async () => {
+test('OCR dirty review survives refetch, registers discard and confirms file replacement; remaining uses base unit', async t => {
   let protection;
   const navigations = [];
   let replacements = 0;
@@ -171,14 +171,18 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
       orderedQuantity: 3, receivedQuantity: 0, remainingQuantity: 3, baseUnitName: 'Cái' },
   ] } } };
   const ocr = { focused: true, key: 'context-1', importId: 'import-1', documentImport: { data: item },
-    upload: {}, review: {}, draft: {}, codeSuggestion: { data: 'PNH000001' }, reset() { replacements++; } };
+    upload: {}, review: {}, draft: {}, codeSuggestion: { data: 'PNH000001' }, capture: () => () => {}, reset() { replacements++; } };
   const completion = { checking: false, pending: false, busy: false, done: false, complete: async value => { completions.push(value); } };
   const jsx = (type, props) => ({ type, props });
   let exit = { async request(action) { confirmations++; form.reset({ header: {} }); action(); } };
   const modules = {
     react: { memo: component => component, useCallback: callback => callback, useMemo: callback => callback(),
-      useRef: value => refs[cursor++] ??= { current: value }, useEffect: effect => effects.push(effect),
-      useState: value => { const i = cursor++; if (!(i in refs)) refs[i] = value; return [refs[i], next => { refs[i] = next; }]; } },
+      useRef: value => refs[cursor++] ??= { current: value }, useEffect: (effect, deps) => {
+        const i = cursor++; const previous = refs[i];
+        if (!previous || !deps || deps.some((value, index) => value !== previous.deps?.[index]))
+          effects.push(() => { previous?.cleanup?.(); refs[i] = { deps, cleanup: effect() }; });
+      },
+      useState: value => { const i = cursor++; if (!(i in refs)) refs[i] = value; return [refs[i], next => { refs[i] = typeof next === 'function' ? next(refs[i]) : next; }]; } },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-hook-form': { useForm: () => form, useFieldArray: () => ({ fields: [] }),
       useWatch: ({ name }) => name === 'header' ? {} : name === 'lines' ? [{ inboundRequestItemId: selectedItemId }] : name === 'receiptCode' ? receiptCode : name === 'receivingSlotId' ? undefined : false },
@@ -288,7 +292,18 @@ test('OCR dirty review survives refetch, registers discard and confirms file rep
   assert.equal(codeInput().props.value, 'PNH000007', 'resume shows the actual saved receipt code, not the next suggestion');
   assert.deepEqual(navigations, [], 'creation alone must not navigate away before submit completes');
   completion.done = true; render();
-  assert.deepEqual(navigations, [{ pathname: '/(account)/receiving/[id]', params: { id: 'request-1' } }]);
+  assert.deepEqual(navigations, [{ pathname: '/(account)/receiving/[id]', params: { id: 'request-1', receiptId: 'receipt-verified-by-hook' } }]);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  ocr.goodsReceiptId = 'receipt-next';
+  let allowNavigation = false;
+  exit = { async request(action) { if (allowNavigation) action(); } };
+  render(); await Promise.resolve(); await Promise.resolve();
+  assert.equal(navigations.length, 1, 'blocked boundary cannot dispatch');
+  allowNavigation = true;
+  render(); assert.equal(navigations.length, 1, 'no immediate retry loop');
+  t.mock.timers.tick(5000); render(); await Promise.resolve();
+  assert.equal(navigations.length, 2, 'a blocked attempt retries after boundary becomes clean');
+  assert.equal(navigations[1].params.receiptId, 'receipt-next');
   completion.done = false;
   ocr.goodsReceiptId = null;
   let retries = 0; ocr.reviewNeedsRefresh = true; ocr.refreshReview = async () => { retries++; };

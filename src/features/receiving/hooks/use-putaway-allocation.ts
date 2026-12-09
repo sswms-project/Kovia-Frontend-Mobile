@@ -3,6 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { useFieldArray, useForm, useWatch } from 'react-hook-form';
 import { P } from '@/config/permission-codes';
+import type { PendingOperation } from '@/lib/form-draft-storage';
 import { useFormDraft } from '@/hooks/use-form-draft';
 import { getApiErrorCode, isApiErrorResponse, logApiError } from '@/lib/api-error';
 import { formatInventoryLocation } from '@/features/inventory/inventory.labels';
@@ -42,7 +43,16 @@ export function usePutawayAllocation(context: ReceiptContext, locations: ReturnT
     if (!target || target.key !== context.contextKey) throw new Error('Kho hoặc phiếu nhận đã thay đổi.');
     context.assertAction('PutAway', target.version, P.GOODS_RECEIPTS_PUTAWAY);
   };
-  const draft = useFormDraft({ form, feature: 'putaway-allocation', documentId: context.receiptId ?? context.documentId,
+  const reconcilePending = async (operation: PendingOperation) => {
+    if (!target || operation.documentId !== target.receiptId || operation.operation !== 'PutAway')
+      throw new Error('Lệnh không thuộc phiếu cất hàng này.');
+    await receivingApi.resolvePutawayPending(target.receiptId, { commandId: operation.commandId,
+      operation: 'PutAway', expectedVersion: operation.expectedVersion }, () => context.assertCurrent(P.GOODS_RECEIPTS_PUTAWAY));
+  };
+  const draft = useFormDraft({ reconcilePending, onStaleDraft: () => {
+    setFrozen(true); setScans({}); setScanSkipped(false);
+    setNotice('Nội dung cũ chỉ để đối soát. Bỏ bản nháp cũ và mở lại phiếu mới trước khi xác nhận.');
+  }, onRestored: () => {setScans({});setScanSkipped(false)}, form, feature: 'putaway-allocation', documentId: context.receiptId ?? context.documentId,
     version: target?.version, enabled: visible && context.permission(P.GOODS_RECEIPTS_PUTAWAY), assertCurrent });
   const mutation = useMutation<unknown, Error, NonNullable<typeof review>>({ retry: false,
     mutationFn: async original => {
@@ -68,7 +78,7 @@ export function usePutawayAllocation(context: ReceiptContext, locations: ReturnT
     setFrozen(false); setDiscard(false); mutation.reset();
     setTarget({ key: context.contextKey, receiptId: receipt.id, version: receipt.version });
   }
-  function canEdit() { return visible && !frozen && !lock.current; }
+  function canEdit() { return visible && draft.recovery.status === 'ready' && !frozen && !lock.current; }
   function add(itemId: string) {
     const item = receipt?.items.find(item => item.id === itemId);
     if (!canEdit() || !item) return;
@@ -162,7 +172,11 @@ export function usePutawayAllocation(context: ReceiptContext, locations: ReturnT
     if (lock.current) return;
     setTarget(null); setReview(null); locations.close(); void context.refreshWarehouse();
   }
-  return { form, fields, values, allocation, layout, destinations: metadata, canViewLayout: context.permission(P.WAREHOUSES_VIEW),
+  return { draft, resolveDraftPending: async () => {
+    if (lock.current || !await draft.reconcilePending()) return;
+    setTarget(null); setReview(null); setFrozen(false); setScans({}); setScanSkipped(false);
+    await context.refreshWarehouse();
+  }, form, fields, values, allocation, layout, destinations: metadata, canViewLayout: context.permission(P.WAREHOUSES_VIEW),
     pickerOpen, closePicker: () => setPickerOpen(false),
     chooseDestination: (destination: PutAwayDestination) => {
       if (!layout.isSuccess || layout.isFetching || layout.isError || !metadata.some(item => item.id === destination.id)) return;

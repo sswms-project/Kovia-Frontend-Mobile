@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { router } from 'expo-router';
 import { CircleCheck, FilePlus2, Info, RotateCcw, Save } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFieldArray, useForm, useWatch } from 'react-hook-form';
 import { ActivityIndicator, Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -70,10 +70,10 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
   const theme = useTheme();
   const context = useReceiptContext('receiving', documentId);
   const ocr = useInboundDocumentImport(context);
-  const completion = useCompleteOcrReceipt(context, ocr);
   // Keep the chosen physical location when creation replaces the temporary receipt ID.
   const locations = useReceivingLocations({ ...context, receiptId: null });
   const refusal = useRefusalEvidence(context);
+  const completion = useCompleteOcrReceipt(context, ocr, refusal.markAttached);
   const task = context.task.data;
   const item = ocr.documentImport.data;
   const review = item?.review ?? null;
@@ -145,9 +145,49 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
     ]);
   }
 
+  const [navigationError, setNavigationError] = useState('');
+  const followed = useRef<string | null>(null);
+  const retryNavigation = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [navigationAttempt, setNavigationAttempt] = useState(0);
+  const navigationGeneration = useRef(0);
   useEffect(() => {
-    if (ocr.focused && context.canView && completion.done && !busy) router.replace({ pathname: '/(account)/receiving/[id]', params: { id: documentId } });
-  }, [ocr.focused, completion.done, documentId, context.canView, busy]);
+    followed.current = null;
+    const generation = navigationGeneration;
+    return () => { generation.current++; clearTimeout(retryNavigation.current); };
+  }, [formKey, ocr.focused]);
+  const openReceipt = useCallback(async (automatic = false) => {
+    if (!exit || exit.leaving || !ocr.focused || !context.canView || busy || completion.pending || completion.checking ||
+      completion.creationUncertain || !existingReceiptId) return false;
+    let dispatched = false;
+    try {
+      if ([completion.receiptId, ocr.goodsReceiptId, item?.goodsReceiptId].some(id => id && id !== existingReceiptId))
+        throw new Error('Các kết quả phiếu nhận không khớp. Vui lòng tải lại chứng từ trước khi tiếp tục.');
+      const guard = ocr.capture();
+      await exit.request(() => {
+        guard();
+        router.replace({ pathname: '/(account)/receiving/[id]', params: { id: documentId, receiptId: existingReceiptId } });
+        dispatched = true;
+      }, 'mở phiếu nhận hàng', false, automatic);
+    } catch (error) { setNavigationError(getApiErrorMessage(error)); }
+    return dispatched;
+  }, [exit, ocr, context.canView, busy, completion.pending, completion.checking, completion.creationUncertain,
+    completion.receiptId, existingReceiptId, item, documentId]);
+  useEffect(() => {
+    const key = `${formKey}:${existingReceiptId}`;
+    if (!ocr.focused || !context.canView || !completion.done || busy || completion.pending || completion.checking ||
+      completion.creationUncertain || !existingReceiptId || followed.current === key) return;
+    followed.current = key;
+    const generation = navigationGeneration.current;
+    void openReceipt(true).then(dispatched => {
+      if (dispatched || navigationGeneration.current !== generation || followed.current !== key) return;
+      retryNavigation.current = setTimeout(() => {
+        if (followed.current !== key) return;
+        followed.current = null;
+        setNavigationAttempt(attempt => attempt + 1);
+      }, 5000);
+    });
+  }, [ocr.focused, context.canView, completion.done, busy, completion.pending, completion.checking,
+    completion.creationUncertain, existingReceiptId, formKey, openReceipt, navigationAttempt]);
 
   useScreenSubtitle(context.canView ? task?.inboundRequestCode : undefined);
   useExitProtection(() => ({ busy }));
@@ -253,7 +293,10 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
     }
     {canSubmit && <Button label={receiptCreated ? 'Tiếp tục gửi duyệt' : 'Lưu và gửi duyệt'} loading={completion.busy}
       disabled={busy || !canDraft} onPress={() => complete(true)} renderIcon={color => <Save size={18} color={color} />} />}
-    {(receiptCreated || completion.pending) && <Button label="Mở phiếu nhận hàng" variant="outline" disabled={busy} onPress={() => router.replace({ pathname: '/(account)/receiving/[id]', params: { id: documentId } })} />}
+    {navigationError && <AlertBanner title="Chưa mở được phiếu nhận hàng" variant="destructive" description={navigationError} />}
+    {receiptCreated && <Button label="Mở phiếu nhận hàng" variant="outline"
+      disabled={busy || completion.pending || completion.checking || completion.creationUncertain || !exit}
+      onPress={() => { void openReceipt(); }} />}
     <Button label="Chọn tệp khác" variant="ghost" disabled={busy || receiptCreated || completion.pending || completion.checking || completion.creationUncertain} onPress={replaceDocument}
       renderIcon={color => <RotateCcw size={18} color={color} />} />
     <LocationPicker state={locations} title="Vị trí chờ cất hàng" onChoose={location => {

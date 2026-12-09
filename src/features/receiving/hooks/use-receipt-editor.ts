@@ -67,7 +67,7 @@ export function useReceiptEditor(context: ReceiptContext, evidence?: { documents
     }, guard);
     reconciledReceipt.current = id;
   }
-  const draft = useFormDraft({ reconcilePending, form, feature: 'receipt', documentId: context.documentId, lineId: target?.receiptId ?? 'new', version: target?.version,
+  const draft = useFormDraft({ reconcilePending, onStaleDraft: () => { setFrozen(true); setSavedNotice('Nội dung cũ chỉ để đối soát, không được gửi vào phiên bản mới. Bỏ bản cũ rồi mở lại phiếu để tiếp tục.'); }, form, feature: 'receipt', documentId: context.documentId, lineId: target?.receiptId ?? 'new', version: target?.version,
     enabled: visible && context.permission(P.GOODS_RECEIPTS_CREATE), assertCurrent: () => {
       context.assertCurrent(P.GOODS_RECEIPTS_CREATE);
       const currentVersion = target?.receiptId ? context.receipt.data?.version : context.task.data?.version;
@@ -227,7 +227,7 @@ export function useReceiptEditor(context: ReceiptContext, evidence?: { documents
     frozen, savedNotice, draftRecovery: draft.recovery, retryDraftRecovery: draft.retryRecovery,
     resolveDraftPending: async () => {
       const original = target;
-      if (!original || original.key !== context.contextKey || lock.current || frozen) return;
+      if (!original || original.key !== context.contextKey || lock.current || mutation.isPending) return;
       reconciledReceipt.current = null;
       if (!await draft.reconcilePending()) return;
       try { context.assertCurrent(P.GOODS_RECEIPTS_CREATE); } catch { return; }

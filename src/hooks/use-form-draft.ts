@@ -76,7 +76,7 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
     try {
       await formDraftStorage.write({ scope, version: isPending || resolvedPrevious ? latest.current.version ?? '' : contentVersion.current, pending: isPending,
         ...(isPending && operation.current ? { operation: operation.current } : {}),
-        values: isPending ? {} : editable(latest.current.form.getValues()) }, guard, resolvedPrevious);
+        values: editable(latest.current.form.getValues()) }, guard, resolvedPrevious);
     } catch (failure) {
       if (failure instanceof DraftStorageFullError && !capacityPrompt.current) {
         capacityPrompt.current = true;
@@ -226,6 +226,7 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
   const draft = {
     beforeSubmit: async (command?: PendingCommand, resolvedPrevious = false) => {
       if (!latest.current.version && !command) throw new Error('Chưa có phiên bản hoặc mã lệnh để bảo toàn kết quả gửi.');
+      if (contentVersion.current && contentVersion.current !== latest.current.version) throw new WorkflowBlockedError('Nội dung khôi phục thuộc phiên bản cũ. Chỉ dùng đối soát, không gửi lại.');
       if (!ready.current) throw new WorkflowBlockedError('Đang kiểm tra bản nháp. Vui lòng hoàn tất bước khôi phục trước khi gửi.');
       const unresolved = await formDraftStorage.pending(scope);
       const fingerprint = command ? await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, command.content) : undefined;
@@ -251,7 +252,7 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
       assertScope();
       if (!pending.current || !operation.current) throw new Error('Chưa có thông tin lệnh để ghi nhận phiếu đã lưu.');
       operation.current = { ...operation.current, receiptId };
-      await formDraftStorage.write({ scope, version: latest.current.version ?? '', pending: true, operation: operation.current, values: {} }, assertScope);
+      await formDraftStorage.write({ scope, version: latest.current.version ?? '', pending: true, operation: operation.current, values: editable(latest.current.form.getValues()) }, assertScope);
     },
     discardAndClose: async (close: () => void) => {
       try { await discardForExit(); close(); } catch (failure) { toast.error(getApiErrorMessage(failure)); }

@@ -7,6 +7,8 @@ const ts = require('typescript');
 
 function load(relative, overrides) {
   overrides = {
+    '@/lib/form-draft-storage': { formDraftStorage: {} },
+    '@/components/form-draft-status': { FormDraftStatus: 'FormDraftStatus' },
     '@/components/work-screen-header': { WorkScreenHeader: 'WorkScreenHeader' },
     '@/hooks/use-screen-exit': { useScreenExit: () => null, useExitProtection() {}, useModalExit: close => close },
     './use-screen-exit': { useScreenExit: () => null, useExitProtection() {}, useModalExit: close => close },
@@ -107,7 +109,7 @@ test('off-plan reason controls appear after allocation rows and have a visible f
     '../../receiving.schema': { PUTAWAY_REASON_OPTIONS: [{ code: 'Other', label: 'Lý do khác' }] },
     './confirmation-modal': {}, './location-picker': {}, './putaway-allocation-item': {}, './putaway-location-picker': {},
   });
-  const state = { visible: true, values: { lines: [], overrideReason: '' }, scans: {}, scanText: '', form: { control: {} },
+  const state = { draft: { recovery: {status:'ready'} }, visible: true, values: { lines: [], overrideReason: '' }, scans: {}, scanText: '', form: { control: {} },
     mutation: {}, layout: {}, allocation: { rows: [{ offPlan: true }], needsReason: true, reasonValid: false } };
   const tree = runtime.render(() => PutawayAllocationModal({ state, locations: {}, receipt: { items: [] }, suggestions: null, suggesting: false, suggestionError: null, onSuggest() {} }));
   const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node)
@@ -136,12 +138,15 @@ function handoffFixture() {
   const context = { contextKey: 'warehouse:inbound', documentId: 'inbound', receiptId: 'receipt', userId: 'user', mode: 'receiving', canView: true,
     scope: { warehouseId: 'warehouse' }, assertCurrent: () => { if (!permission) throw new Error('revoked'); },
     receipt: { data: detail, refetch: async () => { fetches++; return { isError: fail, data: detail }; } },
-    actions: { refetch: async () => ({ isError: fail, data: actions }) } };
+    actions: { data: actions, refetch: async () => ({ isError: fail, data: actions }) } };
   const { useReceiptHandoff, canContinueToPutaway } = load('src/features/receiving/hooks/use-receipt-handoff.ts', {
+    '@/lib/api': { API_BASE_URL: 'test' }, '@/lib/form-draft-storage': { formDraftStorage: { pending: async () => [] } },
+    '@/features/auth/auth.store': { useAuth: { getState: () => ({ loginSessionId: 'session' }) } },
     react: { ...runtime.react, useCallback: callback => callback },
     'expo-router': { router: { replace: route => routes.push(route) }, useFocusEffect: callback => { focusedEffect = callback; } },
     'react-native': { AppState: { currentState: 'active', addEventListener: (_, callback) => { lifecycle = callback; return { remove() {} }; } } },
     '@/config/permission-codes': { P: {} },
+    '@/hooks/use-screen-exit': { useScreenExit: () => ({ capture: () => () => true, request: async action => action() }) },
   });
   return { detail, actions, context, routes, canContinueToPutaway, fetches: () => fetches,
     fail: () => { fail = true; }, revoke: () => { permission = false; }, background: () => lifecycle('background'),
@@ -305,7 +310,7 @@ function putawayFixture(responses) {
       mutation.mutateAsync = async body => { const result = await options.mutationFn(body); await options.onSuccess?.(result, body); return result; }; return mutation;
     } },
     'react-hook-form': { useForm: () => form, useFieldArray: () => ({ fields: [], replace: lines => { values.lines = lines; } }), useWatch: () => values },
-    '@/hooks/use-form-draft': { useFormDraft: () => ({ beforeSubmit: async () => { draftMarks++; },
+    '@/hooks/use-form-draft': { useFormDraft: () => ({ recovery: {status:'ready'}, beforeSubmit: async () => { draftMarks++; },
       afterRejectedSubmit: async () => { rejectedMarks++; }, clear: async () => {} }) },
     '@/config/permission-codes': { P: {} }, '@/lib/api-error': { logApiError() {}, isApiErrorResponse: value => typeof value?.statusCode === 'number', getApiErrorCode: value => value.errors?.code?.[0] },
     '@/features/inventory/inventory.labels': inventoryLabels, '../receiving.schema': {},
@@ -390,6 +395,7 @@ test('a definitively rejected draft resumes safe autosave without preserving a p
   await new Promise(resolve => setImmediate(resolve));
   await draft.beforeSubmit();
   assert.equal(writes.at(-1).pending, true);
+  assert.equal(writes.at(-1).values.lines[0].enteredQuantity, 2);
   await draft.afterRejectedSubmit();
   assert.equal(writes.at(-1).pending, false);
   values = { lines: [{ enteredQuantity: 3 }] }; change(values, { name: 'lines.0.enteredQuantity' }); background('inactive');
@@ -443,7 +449,7 @@ test('submit keeps the receipt selected before the completed receiving task disa
     '@hookform/resolvers/zod': { zodResolver: () => undefined },
     '@tanstack/react-query': { useMutation: options => { mutations.push(options); return {}; } },
     'react-hook-form': { useForm: () => ({ reset() {} }) },
-    '@/hooks/use-form-draft': { useFormDraft: () => ({ beforeSubmit: async () => {}, clear: async () => events.push(['clear']) }) },
+    '@/hooks/use-form-draft': { useFormDraft: () => ({ recovery: {status:'ready'}, beforeSubmit: async () => {}, clear: async () => events.push(['clear']) }) },
     '@/config/permission-codes': { P: {} }, '@/lib/api-error': { logApiError() {} },
     '../receiving': {}, '../receiving.api': {}, '../receiving.schema': {},
   });
@@ -530,7 +536,7 @@ test('delivery and refusal photos survive draft creation/version refresh but res
     '@/features/notifications/notifications.schema': {},
     '@tanstack/react-query': { useQueryClient: () => ({}), useQuery: options => options.queryKey.includes('task') ? task : receipt },
     '@/config/permission-codes': { P: { GOODS_RECEIPTS_VIEW: 'view' } },
-    '@/features/auth/auth.store': {}, '@/features/my-tasks/my-tasks': {},
+    '@/features/auth/auth.store': { useAuth: { getState: () => ({ signedIn: true }) } }, '@/features/my-tasks/my-tasks': {},
     '@/features/warehouse-access/hooks/use-warehouse-access': { useWarehouseAccess: () => access },
     '@/features/warehouse-access/warehouse-access': {}, '@/features/warehouse-access/warehouse-access.store': {},
     '@/lib/dotnet-guid.schema': { nonEmptyDotNetGuidSchema: () => ({ safeParse: () => ({ success: true }) }) },

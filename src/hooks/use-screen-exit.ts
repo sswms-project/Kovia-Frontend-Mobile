@@ -14,7 +14,7 @@ export interface ExitProtection {
 export interface ScreenExit {
   leaving: boolean;
   register: (read: () => ExitProtection) => () => void;
-  request: (action: () => void, destination?: string, stayOnRoute?: boolean) => Promise<void>;
+  request: (action: () => void, destination?: string, stayOnRoute?: boolean, onlyIfClean?: boolean) => Promise<void>;
   home: () => void;
   tasks: () => void;
   back: () => void;
