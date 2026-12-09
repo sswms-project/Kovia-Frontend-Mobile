@@ -1,3 +1,4 @@
+import { FormDraftStatus } from '@/components/form-draft-status';
 import { WorkScreenHeader } from '@/components/work-screen-header';
 import { useModalExit } from '@/hooks/use-screen-exit';
 import { Controller } from 'react-hook-form';
@@ -46,6 +47,7 @@ export function PutAwayEditorModal({ state, receipt }: PutAwayEditorModalProps) 
                 field.onChange(state.editor.destination.slotCode); return true;
               }} />}
             hint="Quét hoặc nhập mã trên nhãn vị trí. Nếu không xác nhận được mã hoặc cất khác kế hoạch, ghi rõ lý do bên dưới." />} />
+          <FormDraftStatus state={state.draft} disabled={busy} onReconcile={() => { void state.resolveDraftPending(); }} />
           {!isolation && <Controller control={state.form.control} name="overrideReason" render={({ field, fieldState }) => <TextField
             label="Lý do cất khác kế hoạch hoặc không xác nhận mã" value={field.value} multiline editable={!busy} maxLength={501}
             onChangeText={field.onChange} onBlur={field.onBlur} error={fieldState.error?.message} hint="Mô tả ít nhất 5 ký tự khi áp dụng." />} />}
@@ -55,7 +57,9 @@ export function PutAwayEditorModal({ state, receipt }: PutAwayEditorModalProps) 
       </KeyboardAvoidingView>
       <ConfirmationModal visible={!!state.target} title={isolation ? 'Xác nhận đã cách biệt hàng hỏng?' : 'Xác nhận đã cất hàng?'}
         description={`${isolation ? 'Tôi xác nhận đã chuyển hàng hỏng sang vị trí riêng. ' : ''}Số lượng ${state.target?.placement?.quantity ?? ''} theo đơn vị cơ sở chuyển từ vị trí nhận sang ${state.editor?.destination.displayPath ?? ''}. Tổng tồn không đổi.${isolation ? ' Hàng vẫn Hold, không được xuất.' : ''}`}
-        busy={busy} error={state.mutation.error} onConfirm={() => { void state.confirm(); }} onCancel={state.cancelConfirmation} />
+        busy={busy} error={state.mutation.error} onConfirm={() => { void state.confirm(); }} onCancel={state.cancelConfirmation}>
+        <FormDraftStatus state={state.draft} disabled={busy} onReconcile={() => { void state.resolveDraftPending(); }} />
+      </ConfirmationModal>
       <ConfirmationModal visible={state.discard} title="Bỏ thay đổi chưa lưu?"
         description="Bạn có thay đổi chưa được lưu. Bạn có chắc chắn muốn rời khỏi trang không?" busy={busy}
         onConfirm={state.discardChanges} onCancel={() => state.setDiscard(false)} />

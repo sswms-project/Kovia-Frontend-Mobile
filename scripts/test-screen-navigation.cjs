@@ -423,12 +423,12 @@ test('draft flush keeps editable contents only, and stale server version still a
   f.stale(); await assert.rejects(draft.flushForExit(), /Version/);
   await draft.discardForExit(); assert.equal(await f.store.storage.read(scope()), null); f.cleanup();
 });
-test('metadata is durable before send, tracks create-to-submit receipt identity, and never persists request payload', async () => {
+test('pending commands preserve editable contents and hashes without storing request payload or scan proof', async () => {
   const f = draftFixture(); const draft = f.render(); await tick();
   await draft.beforeSubmit(command); assert.equal(f.protection().busy, true);
   const saved = await f.store.storage.read(scope());
   assert.equal(saved.operation.commandId, 'command-1'); assert.equal(saved.operation.fingerprint.length, 64);
-  assert.deepEqual(saved.values, {}); assert.ok(!JSON.stringify([...f.store.values.values()]).includes('never persist payload'));
+  assert.equal(saved.values.receiptCode, 'PN001'); assert.equal(saved.values.scannedSlotCode, ''); assert.deepEqual(saved.values.documentEvidenceIds, []); assert.ok(!JSON.stringify([...f.store.values.values()]).includes('never persist payload'));
   await draft.recordResult('saved-receipt');
   assert.equal((await f.store.storage.pending(scope('saved-receipt')))[0].operation.operation, 'CreateReceipt');
   await draft.beforeSubmit({ ...command, operation: 'SubmitReceipt', commandId: 'command-2', receiptId: 'saved-receipt', content: 'submit' }, true);
@@ -1672,8 +1672,12 @@ test('server-confirmed reconciliation clears only its exact pending marker and u
     fail = false;
     assert.equal(await f.render().reconcilePending(), true);
     f.render(); await tick();
-    assert.equal(f.render().recovery.status, 'ready');
+    assert.equal(f.render().recovery.status, 'choice');
     assert.equal((await store.storage.pending(scope())).length, 0);
+    assert.equal((await store.storage.read(scope())).values.receiptCode, 'PN001');
+    f.alerts.at(-1).buttons.find(button => button.text === 'Khôi phục').onPress();
+    assert.equal(f.render().recovery.status, 'ready');
+    assert.equal(f.form.getValues().scannedSlotCode, '');
     assert.equal(calls, 2);
   } finally { f.cleanup(); }
 });

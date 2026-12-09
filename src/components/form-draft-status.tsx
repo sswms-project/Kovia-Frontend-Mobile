@@ -7,13 +7,15 @@ import type { useFormDraft } from '@/hooks/use-form-draft';
 interface Props {
   readonly state: Pick<ReturnType<typeof useFormDraft>, 'recovery' | 'retryRecovery' | 'savedAt' | 'storageError' | 'manageStorage'>;
   readonly disabled?: boolean;
+  readonly onReconcile?: () => void;
 }
-export function FormDraftStatus({ state, disabled }: Props) {
+export function FormDraftStatus({ state, disabled, onReconcile }: Props) {
   const theme = useTheme();
   const recovery = state.recovery;
   return <View>
     {recovery.status !== 'ready' && <AlertBanner title={recovery.status === 'pending' ? 'Cần kiểm tra thao tác trước' : 'Nội dung nhập dở'} description={recovery.message}>
-      {(recovery.status === 'error' || recovery.status === 'choice') && <Button label="Kiểm tra lại bản lưu" variant="outline" disabled={disabled} onPress={state.retryRecovery} />}
+      {recovery.status === 'pending' && onReconcile && <Button label="Đối soát thao tác trước" variant="outline" disabled={disabled} onPress={onReconcile} />}
+      {(recovery.status === 'error'  || recovery.status === 'choice') && <Button label="Kiểm tra lại bản lưu" variant="outline" disabled={disabled} onPress={state.retryRecovery} />}
     </AlertBanner>}
     {state.storageError ? <AlertBanner title="Chưa lưu được trên thiết bị" description={state.storageError}>
       <Button label="Quản lý bản lưu" variant="outline" disabled={disabled} onPress={state.manageStorage} />

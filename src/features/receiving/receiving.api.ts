@@ -30,7 +30,7 @@ export const receivingApi = {
     assertCurrentContext();
     try {
       const result = z.uuid().parse(unwrap(await api.post<ApiResponse<unknown>>(
-        `/goods-receipts/pending-commands/${body.commandId}/resolve`, body, guarded(assertCurrentContext))));
+        body.operation === 'SubmitReceipt' ? `/goods-receipts/${body.receiptId}/pending-submissions/${body.commandId}/resolve` : `/goods-receipts/pending-commands/${body.commandId}/resolve`, body, guarded(assertCurrentContext))));
       assertCurrentContext();
       return result === '00000000-0000-0000-0000-000000000000' ? null : guid.parse(result);
     } catch (failure) {
@@ -38,6 +38,15 @@ export const receivingApi = {
         throw new Error('Máy chủ chưa hỗ trợ đối soát thao tác này hoặc phiếu không còn trong phạm vi truy cập. Cần cập nhật BE và kiểm tra quyền; dấu chờ vẫn được giữ.');
       throw failure;
     }
+  },
+  resolvePutawayPending: async (receiptId: string, input: { commandId: string; operation: 'PutAway' | 'IsolateReceiptDamage'; expectedVersion: string }, assertCurrentContext: () => void) => {
+    guid.parse(receiptId);
+    const body = z.object({ commandId: guid, operation: z.enum(['PutAway', 'IsolateReceiptDamage']), expectedVersion: resolvePendingSchema.shape.expectedVersion }).parse(input);
+    assertCurrentContext();
+    const result = z.uuid().parse(unwrap(await api.post<ApiResponse<unknown>>(
+      `/goods-receipts/${receiptId}/pending-putaway-commands/${body.commandId}/resolve`, body, guarded(assertCurrentContext))));
+    assertCurrentContext();
+    return result === '00000000-0000-0000-0000-000000000000' ? null : guid.parse(result);
   },
   layout: async (warehouseId: string, signal?: AbortSignal) => {
     guid.parse(warehouseId);

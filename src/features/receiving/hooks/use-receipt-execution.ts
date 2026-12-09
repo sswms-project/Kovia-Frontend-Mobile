@@ -2,6 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
+import { formDraftStorage, type PendingOperation } from '@/lib/form-draft-storage';
 import { useFormDraft } from '@/hooks/use-form-draft';
 
 import { P } from '@/config/permission-codes';
@@ -28,7 +29,23 @@ export function useReceiptExecution(context: ReceiptContext, selected: SelectedR
   const command = useRef<ReceiptCommandMemory | null>(null);
   const form = useForm<PutAwayForm>({ resolver: zodResolver(putAwayFormSchema),
     defaultValues: { goodsReceiptItemId: '', slotId: '', quantity: Number.NaN, confirmedSlotCode: '', overrideReason: '' } });
-  const draft = useFormDraft({ form, feature: editor?.isolation ? 'isolate-damage' : 'putaway', documentId: context.receiptId ?? context.documentId,
+  const reconcilePending = async (operation: PendingOperation) => {
+    const receipt = context.receipt.data;
+    if (!receipt || operation.documentId !== receipt.id) throw new Error('Lệnh không thuộc phiếu nhận này.');
+    if (operation.operation === 'SubmitReceipt') {
+      if (!receipt.inboundRequestId) throw new Error('Thiếu yêu cầu nhập nguồn để đối soát.');
+      await receivingApi.resolvePending({ commandId: operation.commandId, operation: 'SubmitReceipt',
+        inboundRequestId: receipt.inboundRequestId, receiptId: receipt.id, expectedVersion: operation.expectedVersion },
+        () => context.assertCurrent(P.GOODS_RECEIPTS_SUBMIT));
+    } else {
+      const action = operation.operation === 'PutAway' ? 'PutAway'
+        : operation.operation === 'IsolateDamage' ? 'IsolateReceiptDamage' : null;
+      if (!action) throw new Error('Loại thao tác chưa hỗ trợ đối soát.');
+      await receivingApi.resolvePutawayPending(receipt.id, { commandId: operation.commandId,
+        operation: action, expectedVersion: operation.expectedVersion }, () => context.assertCurrent(P.GOODS_RECEIPTS_PUTAWAY));
+    }
+  };
+  const draft = useFormDraft({ reconcilePending, onStaleDraft: () => setNotice('Nội dung cũ chỉ để đối soát. Bỏ bản cũ và mở lại phiếu trước khi xác nhận.'), form, feature: editor?.isolation ? 'isolate-damage' : 'putaway', documentId: context.receiptId ?? context.documentId,
     lineId: editor ? `${form.getValues('goodsReceiptItemId')}:${editor.destination.id}` : undefined, version: editor?.version ?? target?.version,
     enabled: (editor?.key === context.contextKey || target?.key === context.contextKey) && context.canView,
     assertCurrent: () => context.assertAction(target?.action === 'Submit' ? 'Submit' : editor?.isolation ? 'IsolateDamage' : 'PutAway',
@@ -141,7 +158,30 @@ export function useReceiptExecution(context: ReceiptContext, selected: SelectedR
       return { key: context.contextKey, version: receipt.version, data };
     }, onError: logApiError,
   });
-  return { form, editor: editor?.key === context.contextKey ? editor : null, target: target?.key === context.contextKey ? target : null,
+  async function resolveStoredPending() {
+    if (lock.current || !context.receipt.data) return;
+    lock.current = true;
+    try {
+      const receiptId = context.receipt.data.id;
+      const parts: unknown[] = JSON.parse(draft.scope);
+      parts[4] = receiptId;
+      const records = await formDraftStorage.pending(JSON.stringify(parts));
+      for (const record of records) {
+        if (!record.operation) throw new Error('Thiếu thông tin lệnh. Vui lòng nhờ quản lý đối soát.');
+        await reconcilePending(record.operation);
+        await formDraftStorage.resolvePending(record.scope, record.operation, () => context.assertCurrent(P.GOODS_RECEIPTS_VIEW));
+      }
+      context.assertCurrent(P.GOODS_RECEIPTS_VIEW);
+      setNotice(records.length ? 'Đã đối soát thao tác. Nội dung nhập dở vẫn được giữ để kiểm tra.' : 'Không có thao tác cất hàng đang chờ đối soát trên thiết bị.');
+      await context.refreshWarehouse();
+    } catch (failure) { setNotice(failure instanceof Error ? failure.message : 'Chưa đối soát được thao tác.'); }
+    finally { lock.current = false; }
+  }
+  return { draft, resolveStoredPending, resolveDraftPending: async () => {
+    if (lock.current || !await draft.reconcilePending()) return;
+    setTarget(null);setEditor(null);command.current=null;
+    await context.refreshWarehouse();
+  }, form, editor: editor?.key === context.contextKey ? editor : null, target: target?.key === context.contextKey ? target : null,
     discard, setDiscard, notice, mutation, suggestions, beginArrival, beginPlacement, reviewPlacement, confirm, closeEditor,
     cancelConfirmation: () => { if (!lock.current) setTarget(null); },
     discardChanges: () => { if (!lock.current) { void draft.discardAndClose(() => { setEditor(null); setDiscard(false); form.reset(); }); } },
