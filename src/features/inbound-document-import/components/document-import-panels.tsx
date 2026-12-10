@@ -1,4 +1,4 @@
-import { Camera, Check, FileText, FileWarning, ImageIcon, Info, RefreshCw, ScanText, Square, SquareCheck } from 'lucide-react-native';
+import { Camera, Check, FileText, FileWarning, ImageIcon, RefreshCw, ScanText, Square, SquareCheck } from 'lucide-react-native';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AlertBanner } from '@/components/ui/alert-banner';
@@ -7,6 +7,7 @@ import { StatusPill, type PillTone } from '@/components/ui/status-pill';
 import { TextField } from '@/components/ui/text-field';
 import { FontFamily, Radius } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { LineSectionHeader } from '@/features/receiving/components/receipt-workspace/line-summary';
 
 import type { DocumentImport, DocumentReview, ExtractedTextField, ReviewFormHeader } from '../inbound-document-import.schema';
 
@@ -183,18 +184,7 @@ export function ReviewHeader({ disabled, item, review, acknowledged, onAcknowled
         Tôi xác nhận sử dụng {review.warehouseCode} · {review.warehouseName} theo đơn mua.
       </Text>
     </Pressable>}
-    <View style={styles.section}>
-      <View style={styles.sectionHead}>
-        <Text style={[styles.heading, styles.shrink, { color: theme.text }]}>Dòng hàng trên phiếu</Text>
-        <StatusPill label={`${review.lines.length} dòng`} tone="neutral" />
-      </View>
-      <View style={styles.note}>
-        <Info size={16} color={theme.textSecondary} style={styles.noteIcon} />
-        <Text style={[styles.small, styles.flex, { color: theme.textSecondary }]}>
-          Số xác nhận gồm hàng đạt và hàng từ chối. Phần hỏng được chuyển thành số từ chối.
-        </Text>
-      </View>
-    </View>
+    <LineSectionHeader title="Dòng hàng trên phiếu" count={review.lines.length} />
     {review.lines.length === 0 && <View style={[styles.card, styles.empty, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
       <Text style={[styles.small, styles.center, { color: theme.textSecondary }]}>
         AI chưa đọc được dòng hàng nào. Hãy chụp lại ảnh thấy rõ bảng hàng hoặc nhập thủ công.
@@ -226,8 +216,4 @@ const styles = StyleSheet.create({
   fieldLabel: { width: 112, gap: 2 },
   check: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48, padding: 12, borderWidth: 1, borderRadius: Radius.lg },
   pressed: { opacity: 0.85 },
-  section: { gap: 4, marginTop: 8 },
-  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  note: { flexDirection: 'row', gap: 8 },
-  noteIcon: { marginTop: 2 },
 });

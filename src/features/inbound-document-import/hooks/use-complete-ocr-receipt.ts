@@ -12,7 +12,7 @@ import { logger } from '@/lib/logger';
 import { useExitProtection } from '@/hooks/use-screen-exit';
 
 import { inboundDocumentImportApi } from '../inbound-document-import.api';
-import type { DocumentImport, ReviewForm } from '../inbound-document-import.schema';
+import { toQuantity, type DocumentImport, type ReviewForm } from '../inbound-document-import.schema';
 import type { InboundDocumentImportState } from './use-inbound-document-import';
 
 /** Always read the import first: a previous timed-out creation may already have committed. */
@@ -121,9 +121,9 @@ export function useCompleteOcrReceipt(context: ReceiptContext, ocr: InboundDocum
       }
       if (input.submit) {
         context.assertCurrent(P.GOODS_RECEIPTS_SUBMIT);
-        const accepted = input.form.lines.some(line => Number(line.confirmedQuantity) > Number(line.damagedQuantity || 0));
-        const refused = input.form.lines.some(line => Number(line.damagedQuantity) > 0);
-        if (accepted && !input.receivingSlotId) throw new Error('Chọn vị trí thực tế chờ cất hàng trước khi gửi duyệt.');
+        const accepted = input.form.lines.some(line => toQuantity(line.confirmedQuantity) > 0);
+        const refused = input.form.lines.some(line => toQuantity(line.damagedQuantity) > 0);
+        if (accepted && !input.receivingSlotId) throw new Error('Chọn vị trí tại khu chờ cất hàng trước khi gửi duyệt.');
         if (refused && (!input.refusedGoodsHandedBack || !input.refusalEvidenceIds.length))
           throw new Error('Xác nhận bên giao giữ/mang về hàng từ chối và thêm ảnh bằng chứng trước khi gửi duyệt.');
       }
@@ -143,7 +143,7 @@ export function useCompleteOcrReceipt(context: ReceiptContext, ocr: InboundDocum
         throw new Error('Phiếu hoặc quyền gửi duyệt đã thay đổi. Mở phiếu để kiểm tra.');
       const refused = saved.items.some(item => item.rejectedQuantity > 0);
       const accepted = saved.items.some(item => item.receivedQuantity > 0);
-      if (accepted && !input.receivingSlotId) throw new Error('Chọn vị trí thực tế chờ cất hàng trước khi gửi duyệt.');
+      if (accepted && !input.receivingSlotId) throw new Error('Chọn vị trí tại khu chờ cất hàng trước khi gửi duyệt.');
       if (refused && (!input.refusedGoodsHandedBack || !input.refusalEvidenceIds.length))
         throw new Error('Cần xác nhận và thêm ảnh bằng chứng hàng từ chối trước khi gửi duyệt.');
       const body = { commandId: Crypto.randomUUID(), expectedVersion: saved.version,
