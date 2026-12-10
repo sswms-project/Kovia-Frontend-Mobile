@@ -7,7 +7,7 @@ import type { PendingOperation } from '@/lib/form-draft-storage';
 
 import { P } from '@/config/permission-codes';
 import { ApiError } from '@/lib/api';
-import { isApiErrorResponse, logApiError } from '@/lib/api-error';
+import { getApiErrorMessage, isApiErrorResponse, logApiError } from '@/lib/api-error';
 
 import { assertReceiptCorrection, assertReceiptQuantities, receiptCommand, receiptToForm, type ReceiptCommandMemory } from '../receiving';
 import { receivingApi } from '../receiving.api';
@@ -36,6 +36,7 @@ export function useReceiptEditor(context: ReceiptContext, evidence?: { documents
   const submitSnapshot = useRef<{ id: string; body: ReceiptSubmission & { expectedVersion: string; commandId: string } } | null>(null);
   const uncertainSave = useRef(false);
   const uncertainSubmit = useRef(false);
+  const rejectedCreate = useRef(false);
   const [frozen, setFrozen] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const visible = target?.key === context.contextKey;
@@ -123,6 +124,12 @@ export function useReceiptEditor(context: ReceiptContext, evidence?: { documents
           } else if (!uncertainSave.current && isApiErrorResponse(failure) && [400, 422].includes(failure.statusCode)) {
             await draft.afterRejectedSubmit();
             command.current = null; setFrozen(false);
+          } else if (!uncertainSave.current && !original.receiptId && isApiErrorResponse(failure) && failure.statusCode === 409) {
+            // The first attempt to create was refused, so nothing was saved: keep the input and let the user try again.
+            await draft.afterRejectedSubmit();
+            command.current = null; setFrozen(false);
+            await reloadTask(original, getApiErrorMessage(failure));
+            rejectedCreate.current = true;
           } else uncertainSave.current = true;
           throw failure;
         }
@@ -176,6 +183,18 @@ export function useReceiptEditor(context: ReceiptContext, evidence?: { documents
       context.rememberReceipt(result.id); setTarget(null); setFrozen(false); setSavedNotice(null); form.reset(); await context.refreshWarehouse();
     },
   });
+  /** The inbound request may have changed since the form was opened; move the form onto the current version. */
+  async function reloadTask(original: NonNullable<typeof target>, reason: string) {
+    const fresh = (await context.task.refetch()).data;
+    if (!fresh || fresh.assignedTo !== context.userId || fresh.activeGoodsReceiptId) {
+      setSavedNotice(`${reason} Đóng form và tải lại để xem tình trạng mới nhất.`);
+      return;
+    }
+    if (fresh.version === original.version) { setSavedNotice(`${reason} Sửa lại rồi lưu tiếp.`); return; }
+    draft.rebase(fresh.version);
+    setTarget({ ...original, version: fresh.version, task: fresh });
+    setSavedNotice('Yêu cầu nhập vừa thay đổi trên máy chủ. Đã tải bản mới và giữ nguyên số liệu bạn nhập; kiểm tra rồi lưu lại.');
+  }
   function begin() {
     if (lock.current || !context.permission(P.GOODS_RECEIPTS_CREATE)) return;
     mutation.reset(); setDiscard(false);
@@ -212,6 +231,8 @@ export function useReceiptEditor(context: ReceiptContext, evidence?: { documents
       lock.current = true;
       try { await mutation.mutateAsync(frozen && mutation.variables ? mutation.variables : { values, submission }); } catch { /* Keep the exact payload for explicit retry after an uncertain response. */ }
       finally { lock.current = false; }
+      // A refused create is not a conflict to resolve by hand: clear it so saving is possible again.
+      if (rejectedCreate.current) { rejectedCreate.current = false; mutation.reset(); }
     })();
   }
   function close() { if (!lock.current) {
