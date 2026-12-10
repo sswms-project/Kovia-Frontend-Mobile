@@ -3,7 +3,7 @@ import { api, unwrap, type ApiResponse } from '@/lib/api';
 import { nonEmptyDotNetGuidSchema } from '@/lib/dotnet-guid.schema';
 import { createReceiptFormSchema } from '@/features/receiving/receiving.schema';
 
-import { documentImportSchema, type PickedDocument, type ReviewForm } from './inbound-document-import.schema';
+import { documentImportSchema, roundQuantity, toQuantity, type PickedDocument, type ReviewForm } from './inbound-document-import.schema';
 
 function guarded(assertCurrentContext: () => void): AxiosRequestConfig & { assertCurrentContext: () => void } { return { assertCurrentContext }; }
 
@@ -20,7 +20,9 @@ export function toReviewBody(importId: string, inboundRequestId: string, form: R
     header: Object.fromEntries(Object.entries(form.header).map(([key, value]) => [key, value.trim() || null])),
     lines: form.lines.map(line => ({
       sourceLineNumber: line.sourceLineNumber, inboundRequestItemId: line.inboundRequestItemId,
-      confirmedQuantity: Number(line.confirmedQuantity), damagedQuantity: Number(line.damagedQuantity || 0),
+      // The server's confirmed quantity includes the damaged (refused) part.
+      confirmedQuantity: roundQuantity(toQuantity(line.confirmedQuantity) + toQuantity(line.damagedQuantity)),
+      damagedQuantity: toQuantity(line.damagedQuantity),
       exceptionReason: line.exceptionReason || null,
       lotNumber: line.isLotTracked ? line.lotNumber || null : null,
       manufacturedDate: line.isLotTracked ? line.manufacturedDate || null : null,

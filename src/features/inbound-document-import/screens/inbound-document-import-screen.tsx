@@ -32,7 +32,7 @@ import { FailedPanel, HEADER_KEYS, HEADER_ROWS, ReviewHeader, UploadPanel } from
 import { ReviewLineCard } from '../components/review-line-card';
 import { useInboundDocumentImport } from '../hooks/use-inbound-document-import';
 import { useCompleteOcrReceipt } from '../hooks/use-complete-ocr-receipt';
-import { reviewDraftSchema, reviewFormSchema, type DocumentImport, type ReviewForm } from '../inbound-document-import.schema';
+import { reviewDraftSchema, reviewFormSchema, roundQuantity, toQuantity, type DocumentImport, type ReviewForm } from '../inbound-document-import.schema';
 
 const EMPTY_HEADER: ReviewForm['header'] = {
   documentNumber: '', inboundRequestCode: '', supplierName: '', documentDate: '', supplierDeliveryDate: '', warehouseCode: '', warehouseName: '',
@@ -55,12 +55,17 @@ function toForm(item: DocumentImport | undefined): ReviewForm {
   return {
     header,
     acknowledgeWarehouseMismatch: review.warehouseMismatchAcknowledged,
-    lines: review.lines.map(line => ({
-      sourceLineNumber: line.sourceLineNumber, inboundRequestItemId: line.inboundRequestItemId ?? '', isLotTracked: line.isLotTracked,
-      confirmedQuantity: text(line.confirmedQuantity ?? line.documentQuantity), damagedQuantity: text(line.damagedQuantity),
-      exceptionReason: line.exceptionReason ?? '', lotNumber: line.lotNumber ?? '',
-      manufacturedDate: line.manufacturedDate ?? '', expiryDate: line.expiryDate ?? '',
-    })),
+    lines: review.lines.map(line => {
+      const total = line.confirmedQuantity ?? line.documentQuantity;
+      return {
+        sourceLineNumber: line.sourceLineNumber, inboundRequestItemId: line.inboundRequestItemId ?? '', isLotTracked: line.isLotTracked,
+        // The server's total includes the damaged part; the form shows the accepted part, like manual receiving.
+        confirmedQuantity: text(total === null ? null : roundQuantity(total - (line.damagedQuantity ?? 0))),
+        damagedQuantity: text(line.damagedQuantity),
+        exceptionReason: line.exceptionReason ?? '', lotNumber: line.lotNumber ?? '',
+        manufacturedDate: line.manufacturedDate ?? '', expiryDate: line.expiryDate ?? '',
+      };
+    }),
   };
 }
 
@@ -107,7 +112,8 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
   }, [item, form, isDirty, formKey]);
   const draft = useFormDraft({ form, feature: 'ocr-review-content', documentId,
     lineId: ocr.importId ?? '',
-    version: item && task ? JSON.stringify([task.version, item.reviewedAt, review?.warehouseId]) : undefined,
+    // 'accepted-qty' discards drafts saved when confirmedQuantity still held the total.
+    version: item && task ? JSON.stringify(['accepted-qty', task.version, item.reviewedAt, review?.warehouseId]) : undefined,
     enabled: ocr.focused && context.canView && !!ocr.importId && !!review && !receiptCreated && context.permission(P.GOODS_RECEIPTS_CREATE),
     suspended: lockedByCommand || ocr.documentImport.isFetching,
     assertCurrent: () => {
@@ -249,8 +255,8 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
     : ocr.reviewNeedsRefresh ? 'Đã lưu. Tải lại kết quả kiểm tra trước khi tạo nháp.' : isDirty ? 'Lưu thay đổi trước khi tạo phiếu nháp.' : 'Xử lý hết lỗi rồi lưu lại để tạo phiếu nháp.';
   // The header sits above the line list, so name its invalid fields next to the save button.
   const invalidHeader = HEADER_KEYS.filter(key => errors.header?.[key]).map(key => HEADER_ROWS[key].label);
-  const hasRefused = watchedLines?.some(line => Number(line.damagedQuantity) > 0);
-  const hasAccepted = watchedLines?.some(line => Number(line.confirmedQuantity) > Number(line.damagedQuantity || 0));
+  const hasRefused = watchedLines?.some(line => toQuantity(line.damagedQuantity) > 0);
+  const hasAccepted = watchedLines?.some(line => toQuantity(line.confirmedQuantity) > 0);
   const complete = (submit: boolean) => {
     if (previousKey.current !== formKey || !parsedCode.success) return;
     void form.handleSubmit(values => completion.complete({ form: values, receiptCode: parsedCode.data, submit,
@@ -275,9 +281,9 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
     {ocr.reviewNeedsRefresh && <Button label="Tải lại kết quả kiểm tra" variant="outline" loading={ocr.documentImport.isFetching}
       disabled={busy || ocr.documentImport.isFetching} onPress={() => void ocr.refreshReview()} />}
     {canSubmit && <>
-      {hasAccepted && <Button label={selectedLocation ? receivingStagingLabel(selectedLocation.displayPath) : 'Chọn vị trí chờ cất hàng'}
-        accessibilityLabel="Chọn vị trí thực tế chờ cất hàng" variant="outline" disabled={busy || completion.pending || (!receiptCreated && draft.recovery.status !== 'ready')} onPress={locations.open} />}
-      {locations.query.isError && hasAccepted && <AlertBanner title="Chưa tải được vị trí chờ cất" description={getApiErrorMessage(locations.query.error)}>
+      {hasAccepted && <Button label={selectedLocation ? receivingStagingLabel(selectedLocation.displayPath) : 'Chọn vị trí nhận hàng'}
+        accessibilityLabel="Chọn vị trí thực tế nhận" variant="outline" disabled={busy || completion.pending || (!receiptCreated && draft.recovery.status !== 'ready')} onPress={locations.open} />}
+      {locations.query.isError && hasAccepted && <AlertBanner title="Chưa tải được vị trí nhận hàng" description={getApiErrorMessage(locations.query.error)}>
         <Button label="Tải lại vị trí" variant="outline" disabled={busy} onPress={() => void locations.query.refetch()} />
       </AlertBanner>}
       {hasRefused && <RefusalEvidencePanel state={{ ...refusal, busy: refusal.busy || completion.busy || completion.pending || (!receiptCreated && draft.recovery.status !== 'ready') }} />}
@@ -300,7 +306,7 @@ export function InboundDocumentImportScreen({ documentId }: Props) {
       onPress={() => { void openReceipt(); }} />}
     <Button label="Chọn tệp khác" variant="ghost" disabled={busy || receiptCreated || completion.pending || completion.checking || completion.creationUncertain} onPress={replaceDocument}
       renderIcon={color => <RotateCcw size={18} color={color} />} />
-    <LocationPicker state={locations} title="Vị trí chờ cất hàng" onChoose={location => {
+    <LocationPicker state={locations} title="Vị trí tại khu chờ cất hàng" onChoose={location => {
       locations.choose(location); form.setValue('receivingSlotId', location.id, { shouldDirty: true });
     }} />
   </View> : undefined;
