@@ -8,6 +8,7 @@ import { FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet,
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { AlertBanner } from '@/components/ui/alert-banner';
 import { Button } from '@/components/ui/button';
+import { StatusPill } from '@/components/ui/status-pill';
 import { TextField } from '@/components/ui/text-field';
 import { FontFamily, Radius } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -50,46 +51,60 @@ export function PutawayAllocationModal({ state, locations, receipt, suggestions,
         <FlatList ref={list} data={items} keyExtractor={item => item.id} renderItem={renderItem} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}
           ListHeaderComponent={<View style={styles.group}>
             <FormDraftStatus state={state.draft} disabled={state.mutation.isPending} onReconcile={() => { void state.resolveDraftPending(); }} />
-            <Text style={[styles.kicker, { color: theme.primary }]}>CẤT HÀNG</Text>
-            <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{receipt?.receiptCode}</Text>
             {receipt && <Text style={[styles.text, { color: theme.textSecondary }]}>
               {receipt.inboundRequestCode ?? (receipt.inboundRequestId ? 'Không đọc được mã yêu cầu' : 'Nhận hàng trực tiếp')} · {receipt.warehouseName}
             </Text>}
             {hasPlan && <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-              <Text style={[styles.name, { color: theme.text }]}>Vị trí cất do quản lý cấu hình</Text>
-              <Text style={[styles.text, { color: theme.textSecondary }]}>Đã điền sẵn theo kế hoạch. Có thể chia sang vị trí khác; thay đổi cần ghi rõ lý do.</Text>
-              {items.flatMap(item => item.putAwayPlan.map(plan => <Text key={plan.id} style={[styles.text, { color: theme.textSecondary }]}>
-                {item.productSKU} · {formatInventoryLocation(plan)}: {formatQuantity(plan.quantity, 6)} {item.baseUnitName}
-              </Text>))}
+              <Text style={[styles.name, { color: theme.text }]}>Kế hoạch của quản lý</Text>
+              {items.flatMap(item => item.putAwayPlan.map(plan => <View key={plan.id} style={[styles.planRow, { borderTopColor: theme.border }]}>
+                <View style={styles.flex}>
+                  <Text style={[styles.sku, { color: theme.text }]}>{item.productSKU}</Text>
+                  <Text style={[styles.text, { color: theme.textSecondary }]}>{formatInventoryLocation(plan)}</Text>
+                </View>
+                <Text style={[styles.sku, { color: theme.text }]}>{formatQuantity(plan.quantity, 6)} {item.baseUnitName}</Text>
+              </View>))}
+              <Text style={[styles.text, { color: theme.textSecondary }]}>Đã điền sẵn bên dưới. Cất khác kế hoạch cần ghi lý do.</Text>
               <Button label="Làm theo kế hoạch" variant="outline" disabled={locked} onPress={state.applyPlan} />
             </View>}
-            <Text accessibilityRole="header" style={[styles.name, { color: theme.text }]}>Chọn vị trí cất cho từng sản phẩm</Text>
-            <Text accessibilityLiveRegion="polite" style={[styles.text, { color: theme.primary }]}>Đã phân bổ đủ {allocation?.fullyAllocated ?? 0}/{items.length} sản phẩm</Text>
+            {state.layout.isError && <AlertBanner title="Chưa tải được thông tin nhãn và sức chứa" description={getApiErrorMessage(state.layout.error)}>
+              <Button label="Tải lại thông tin vị trí" variant="outline" disabled={locked} onPress={() => { void state.layout.refetch(); }} />
+            </AlertBanner>}
+            {suggestionError && <AlertBanner title="Chưa tải được gợi ý vị trí" description={getApiErrorMessage(suggestionError)} />}
+            <View style={styles.sectionHead}>
+              <Text accessibilityRole="header" style={[styles.section, { color: theme.text }]}>1. Chọn vị trí cất</Text>
+              <StatusPill label={`${allocation?.fullyAllocated ?? 0}/${items.length} sản phẩm`}
+                tone={allocation?.fullyAllocated === items.length ? 'success' : 'neutral'} />
+            </View>
+          </View>}
+          ListFooterComponent={<View style={styles.group}>
+            <View style={styles.sectionHead}>
+              <Text accessibilityRole="header" style={[styles.section, { color: theme.text }]}>2. Quét xác nhận vị trí</Text>
+              <StatusPill label={`${allocation?.confirmedCount ?? 0}/${allocation?.requiredCount ?? 0} vị trí`}
+                tone={!!allocation?.requiredCount && allocation.confirmedCount === allocation.requiredCount ? 'success' : 'neutral'} />
+            </View>
             <View style={[styles.card, { borderColor: theme.border, backgroundColor: theme.card }]}>
-              <Text style={[styles.name, { color: theme.text }]}>Xác nhận vị trí thực tế</Text>
-              <Text style={[styles.text, { color: theme.textSecondary }]}>Cất xong vị trí nào, quét nhãn vị trí đó. Mã đã xác nhận được dùng làm bằng chứng cất đúng chỗ.</Text>
+              <Text style={[styles.text, { color: theme.textSecondary }]}>Cất xong vị trí nào, quét nhãn vị trí đó.</Text>
               <ScanCodeButton label="Quét mã vị trí" title="Quét vị trí vừa cất hàng" disabled={locked || !state.canViewLayout}
                 locationHint={nextLocation ? `Vị trí chưa quét: ${nextLocation.displayPath}` : undefined}
                 continuous status={`${state.notice ? `${state.notice}\n` : ''}Đã ghi nhận mã ${scannedLocationCount}/${scanLocationCount} dòng vị trí. Tiếp tục quét hoặc bấm Xong để quay lại phân bổ.`}
                 confirm={{ label: 'Xong', onPress: () => { /* ScanCodeButton closes the camera; placement is confirmed separately. */ } }}
                 renderIcon={color => <ScanLine size={18} color={color} />} onScan={code => state.scan(code)} />
-              <TextField label="Hoặc nhập mã trên nhãn" value={state.scanText} onChangeText={state.setScanText} editable={!locked} autoCapitalize="characters" maxLength={100}
-                returnKeyType="done" onSubmitEditing={() => { state.scan(state.scanText); }} />
-              <Button label="Xác nhận mã vị trí" variant="outline" disabled={locked || !state.scanText.trim()} onPress={() => { state.scan(state.scanText); }} />
-              <Text style={[styles.text, { color: theme.primary }]}>Đã quét {allocation?.confirmedCount ?? 0}/{allocation?.requiredCount ?? 0} vị trí được giao</Text>
+              <View style={styles.codeRow}>
+                <View style={styles.flex}>
+                  <TextField hideLabel label="Hoặc nhập mã trên nhãn" placeholder="Hoặc nhập mã trên nhãn" value={state.scanText} onChangeText={state.setScanText}
+                    editable={!locked} autoCapitalize="characters" maxLength={100} returnKeyType="done" onSubmitEditing={() => { state.scan(state.scanText); }} />
+                </View>
+                <Button label="Xác nhận" accessibilityLabel="Xác nhận mã vị trí" variant="outline" disabled={locked || !state.scanText.trim()}
+                  onPress={() => { state.scan(state.scanText); }} />
+              </View>
+              {state.notice && <AlertBanner title={state.notice} />}
               <Button label={state.scanSkipped ? 'Quay lại yêu cầu quét đủ mã' : 'Không quét được mã?'} variant="ghost" disabled={locked} onPress={state.toggleSkipScan} />
               {!state.canViewLayout && <AlertBanner title="Chưa có quyền xem danh sách vị trí kho"
                 description="Quản lý cần cấp quyền xem kho để chọn vị trí và quét chung như web. Bạn vẫn có thể quét riêng trên dòng đã có vị trí; BE sẽ kiểm tra mã khi xác nhận." />}
             </View>
-            {state.layout.isError && <AlertBanner title="Chưa tải được thông tin nhãn và sức chứa" description={getApiErrorMessage(state.layout.error)}>
-              <Button label="Tải lại thông tin vị trí" variant="outline" disabled={locked} onPress={() => { void state.layout.refetch(); }} />
-            </AlertBanner>}
-            {suggestionError && <AlertBanner title="Chưa tải được gợi ý vị trí" description={getApiErrorMessage(suggestionError)} />}
-            {state.notice && <AlertBanner title={state.notice} />}
             {state.mutation.error && <AlertBanner variant="destructive" title="Chưa xác nhận được cất hàng" description={getApiErrorMessage(state.mutation.error)} />}
             {state.frozen && <AlertBanner title="Đang giữ nguyên lần gửi để tránh ghi nhận trùng. Thử lại cùng thao tác hoặc đóng để tải lại phiếu và kiểm tra kết quả." />}
-          </View>}
-          ListFooterComponent={(state.scanSkipped || offPlan || allocation?.needsReason || !!state.values.overrideReason || !!state.values.overrideReasonCode) ? <View style={[styles.card, { borderColor: theme.border, backgroundColor: theme.card }]}>
+            {(state.scanSkipped || offPlan || allocation?.needsReason || !!state.values.overrideReason || !!state.values.overrideReasonCode) && <View style={[styles.card, { borderColor: theme.border, backgroundColor: theme.card }]}>
               <AlertBanner title={offPlan ? 'Bạn đang cất khác kế hoạch của quản lý' : 'Cần bổ sung lý do cất hàng'}
                 description="Chọn nhóm lý do hoặc nhập mô tả bên dưới trước khi xác nhận." />
               <Text style={[styles.name, { color: theme.text }]}>Lý do không quét được mã hoặc cất khác kế hoạch</Text>
@@ -107,7 +122,8 @@ export function PutawayAllocationModal({ state, locations, receipt, suggestions,
                 editable={!locked} multiline maxLength={500} error={fieldState.error?.message}
                 hint={state.values.overrideReasonCode && state.values.overrideReasonCode !== 'Other'
                   ? 'Mô tả bổ sung không bắt buộc, tối đa 500 ký tự.' : 'Ít nhất 5 ký tự khi chưa chọn nhóm hoặc chọn Lý do khác.'} />} />
-            </View> : undefined} />
+            </View>}
+          </View>} />
         <View style={[styles.footer, { backgroundColor: theme.card, borderColor: theme.border }]}>
           <Text accessibilityLiveRegion="polite" style={[styles.text, { color: theme.textSecondary }]}>Phân bổ {allocation?.fullyAllocated ?? 0}/{items.length} sản phẩm · Quét mã {allocation?.confirmedCount ?? 0}/{allocation?.requiredCount ?? 0}</Text>
           {allocation?.needsReason && !allocation.reasonValid && <Button label="Bổ sung lý do để tiếp tục" variant="outline" disabled={locked} onPress={showReason} />}
@@ -127,7 +143,10 @@ export function PutawayAllocationModal({ state, locations, receipt, suggestions,
 }
 const styles = StyleSheet.create({ root: { flex: 1 }, content: { width: '100%', maxWidth: 640, alignSelf: 'center', padding: 20, gap: 16 },
   group: { gap: 14 }, card: { borderWidth: 1, borderRadius: Radius.xl, padding: 16, gap: 12 },
-  title: { fontFamily: FontFamily.bold, fontSize: 22, lineHeight: 30 }, kicker: { fontFamily: FontFamily.semibold, fontSize: 12, lineHeight: 18 },
+  flex: { flex: 1 }, section: { flexShrink: 1, fontFamily: FontFamily.semibold, fontSize: 18, lineHeight: 26 },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  planRow: { flexDirection: 'row', alignItems: 'center', gap: 12, borderTopWidth: 1, paddingTop: 10 },
+  sku: { fontFamily: FontFamily.semibold, fontSize: 13, lineHeight: 20 }, codeRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   name: { fontFamily: FontFamily.semibold, fontSize: 16, lineHeight: 24 }, text: { fontFamily: FontFamily.regular, fontSize: 13, lineHeight: 20 },
   footer: { borderTopWidth: 1, paddingHorizontal: 20, paddingVertical: 12, gap: 10, width: '100%', maxWidth: 640, alignSelf: 'center' },
   reasons: { gap: 8 }, reason: { minHeight: 48, justifyContent: 'center', borderWidth: 1, borderRadius: Radius.md, padding: 12 } });

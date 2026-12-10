@@ -258,6 +258,8 @@ export function useFormDraft<T extends FieldValues>(options: Options<T>) {
       try { await discardForExit(); close(); } catch (failure) { toast.error(getApiErrorMessage(failure)); }
     },
     settled: () => { inFlight.current = false; }, flushForExit, discardForExit, preservePending,
+    /** Carry the typed values over to a newer document version the user has just been shown. */
+    rebase: (version: string) => { contentVersion.current = version; },
   };
   return { ...draft,
     scope, manageStorage: () => { void chooseDraftToRemove(scope, assertScope); },

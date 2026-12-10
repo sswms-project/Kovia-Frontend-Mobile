@@ -58,22 +58,30 @@ export const documentImportSchema = z.object({
   review: reviewSchema.nullable().optional().transform(value => value ?? null),
 });
 
-const optionalDate = z.string().trim().regex(/^(\d{4}-\d{2}-\d{2})?$/, 'Ngày phải theo dạng YYYY-MM-DD.');
+/** Reads a typed quantity; accepts a decimal comma, empty means 0. */
+export const toQuantity = (value: string) => Number(value.trim().replace(',', '.'));
+export const roundQuantity = (value: number) => Math.round(value * 1e6) / 1e6;
+const optionalDate =z.string().trim().regex(/^(\d{4}-\d{2}-\d{2})?$/, 'Ngày phải theo dạng YYYY-MM-DD.');
 export const reviewFormLineSchema = z.object({
   sourceLineNumber: z.number().int().positive(),
   inboundRequestItemId: z.string().min(1, 'Chọn dòng hàng trong yêu cầu nhập.'),
   isLotTracked: z.boolean(),
-  confirmedQuantity: z.string().trim().refine(value => Number(value) > 0, 'Số xác nhận phải lớn hơn 0.'),
-  damagedQuantity: z.string().trim().refine(value => value === '' || Number(value) >= 0, 'Số hỏng không hợp lệ.'),
+  // Same meaning as manual receiving: confirmed = accepted quantity, damaged = refused before receipt.
+  // toReviewBody converts them to the server's "total + damaged" contract.
+  confirmedQuantity: z.string().trim().min(1, 'Nhập số lượng thực nhận.')
+    .refine(value => toQuantity(value) >= 0, 'Số lượng thực nhận không hợp lệ.'),
+  damagedQuantity: z.string().trim().refine(value => toQuantity(value) >= 0, 'Số từ chối không hợp lệ.'),
   exceptionReason: z.string().trim().max(500, 'Lý do tối đa 500 ký tự.'),
   lotNumber: z.string().trim().max(100, 'Số lô tối đa 100 ký tự.'),
   manufacturedDate: optionalDate,
   expiryDate: optionalDate,
 }).superRefine((line, context) => {
-  const confirmed = Number(line.confirmedQuantity);
-  const damaged = Number(line.damagedQuantity || 0);
-  if (damaged > confirmed) context.addIssue({ code: 'custom', path: ['damagedQuantity'], message: 'Số hỏng không vượt quá số xác nhận.' });
-  if (damaged > 0 && !line.exceptionReason) context.addIssue({ code: 'custom', path: ['exceptionReason'], message: 'Nhập lý do khi có hàng hỏng.' });
+  const accepted = toQuantity(line.confirmedQuantity);
+  const refused = toQuantity(line.damagedQuantity);
+  if (accepted === 0 && refused === 0)
+    context.addIssue({ code: 'custom', path: ['confirmedQuantity'], message: 'Nhập lượng chấp nhận hoặc từ chối lớn hơn 0.' });
+  if (refused > 0 && !line.exceptionReason)
+    context.addIssue({ code: 'custom', path: ['exceptionReason'], message: 'Vui lòng ghi rõ tình trạng hàng hỏng.' });
   if (line.manufacturedDate && line.expiryDate && line.expiryDate < line.manufacturedDate)
     context.addIssue({ code: 'custom', path: ['expiryDate'], message: 'Hạn dùng phải sau ngày sản xuất.' });
 });
